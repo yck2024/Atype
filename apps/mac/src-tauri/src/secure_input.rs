@@ -465,7 +465,7 @@ mod imp {
     ///
     /// Carbon has no concept of left/right modifiers, so side-specific
     /// modifiers widen to the whole group — returned as `degraded: true` so
-    /// the UI can call out the changed matching. If Fn remains after F1
+    /// the UI can call out the changed matching. If Fn remains after F1/F2
     /// normalization, Carbon can't express the hotkey.
     fn carbon_equivalent(hotkey: &handy_keys::Hotkey) -> Option<(String, bool)> {
         use handy_keys::Modifiers as M;

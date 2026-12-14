@@ -41,7 +41,7 @@ pub fn init_shortcuts(app: &AppHandle) {
 
 /// Validate a shortcut string for the Tauri global-shortcut implementation.
 /// The plugin requires a non-modifier key; see [`hotkey::for_tauri`] for the
-/// legacy F1 alias handled before validation.
+/// legacy Fn+F1/F2 aliases handled before validation.
 pub fn validate_shortcut(raw: &str) -> Result<(), String> {
     parse_shortcut(raw).map(|_| ())
 }
