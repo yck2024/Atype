@@ -425,7 +425,7 @@
         },
         "livePreview": {
           "title": "Live Preview for Non-Streaming Models",
-          "description": "On the Live overlay, preview words as you speak with a model that doesn’t support streaming. This setting doesn’t affect models with native streaming. The pasted text still comes from the full transcription after you release the key. If the model is too slow, the preview stops updating and keeps the words already shown."
+          "description": "On the Live overlay, preview words as you speak with a model that doesn’t support streaming. This setting doesn’t affect models with native streaming. The pasted text still comes from the full transcription after you release the key. A slow model updates the preview less often; if it can’t be interrupted, the preview stops and keeps the words already shown."
         },
         "position": {
           "title": "Overlay Position",

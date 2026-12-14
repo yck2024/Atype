@@ -33,7 +33,8 @@ const MIN_NEW_SAMPLES: usize = SAMPLE_RATE * 3 / 10;
 /// window starts, so each decode stays bounded however long the user talks.
 const WINDOW_SAMPLES: usize = SAMPLE_RATE * 15;
 
-/// Consecutive slow decodes after which previewing stops for the session.
+/// Consecutive slow decodes of a non-cancellable engine after which previewing
+/// stops for the session.
 pub const SLOW_STRIKES: u32 = 3;
 
 /// Decides when the next preview decode may run.
@@ -41,8 +42,10 @@ pub const SLOW_STRIKES: u32 = 3;
 /// Decodes never overlap (one worker runs them in turn). After each decode the
 /// next one waits at least [`TICK`], or twice the last decode time when that
 /// is longer, so a slower model previews less often instead of keeping the
-/// machine busy. A decode slower than the limit counts as a strike;
-/// [`SLOW_STRIKES`] in a row stop the preview for the session.
+/// machine busy. A cancellable engine keeps previewing however slow it is,
+/// because key release aborts its decode. Release has to wait for a
+/// non-cancellable one, so each of its decodes slower than half a tick counts as
+/// a strike; [`SLOW_STRIKES`] in a row stop the preview for the session.
 #[derive(Debug, Default)]
 pub struct Scheduler {
     strikes: u32,
@@ -79,8 +82,7 @@ impl Scheduler {
     /// Record a finished decode. Returns `true` when this decode made the
     /// scheduler give up.
     fn record(&mut self, started: Instant, elapsed: Duration, cancellable: bool) -> bool {
-        let slow_limit = if cancellable { TICK } else { TICK / 2 };
-        if elapsed > slow_limit {
+        if !cancellable && elapsed > TICK / 2 {
             self.strikes += 1;
         } else {
             self.strikes = 0;
@@ -256,16 +258,36 @@ mod tests {
         assert!(s.is_due(t0 + Duration::from_millis(1600), &w));
     }
 
+    /// Breeze ASR on an M6 takes about 1.1 s for a nearly full window.
+    #[test]
+    fn a_slow_cancellable_model_keeps_previewing_less_often() {
+        let mut s = Scheduler::default();
+        let mut w = Window::default();
+        let slow = Duration::from_millis(1150);
+        let mut now = Instant::now();
+        w.push(&secs(12.0));
+        for text in ["one", "one two", "one two three", "one two three four"] {
+            w.push(&secs(0.5));
+            assert!(s.is_due(now, &w), "no decode for {text:?}");
+            let shown = s.complete_decode(&mut w, now, slow, true, || Some(text.into()));
+            assert_eq!(shown, Some(("".into(), text.into())));
+            w.push(&secs(0.3));
+            assert!(!s.is_due(now + slow * 2 - Duration::from_millis(1), &w));
+            now += slow * 2;
+        }
+        assert!(!s.gave_up());
+    }
+
     #[test]
     fn gives_up_after_consecutive_slow_decodes() {
         let mut s = Scheduler::default();
         let t0 = Instant::now();
         let slow = Duration::from_millis(1200);
-        assert!(!s.record(t0, slow, true));
-        assert!(!s.record(t0, slow, true));
-        assert!(s.record(t0, slow, true), "third slow decode gives up");
+        assert!(!s.record(t0, slow, false));
+        assert!(!s.record(t0, slow, false));
+        assert!(s.record(t0, slow, false), "third slow decode gives up");
         assert!(s.gave_up());
-        assert!(!s.record(t0, slow, true), "reports giving up only once");
+        assert!(!s.record(t0, slow, false), "reports giving up only once");
 
         let mut w = Window::default();
         w.push(&secs(5.0));
@@ -299,16 +321,16 @@ mod tests {
         let mut s = Scheduler::default();
         let t0 = Instant::now();
         let slow = Duration::from_millis(1200);
-        s.record(t0, slow, true);
-        s.record(t0, slow, true);
-        s.record(t0, Duration::from_millis(300), true);
-        assert!(!s.record(t0, slow, true));
-        assert!(!s.record(t0, slow, true));
+        s.record(t0, slow, false);
+        s.record(t0, slow, false);
+        s.record(t0, Duration::from_millis(300), false);
+        assert!(!s.record(t0, slow, false));
+        assert!(!s.record(t0, slow, false));
         assert!(!s.gave_up());
     }
 
     #[test]
-    fn non_cancellable_engines_have_a_tighter_limit() {
+    fn only_non_cancellable_engines_give_up() {
         let mut s = Scheduler::default();
         let t0 = Instant::now();
         let d = Duration::from_millis(700);
@@ -317,9 +339,9 @@ mod tests {
         assert!(s.record(t0, d, false));
 
         let mut c = Scheduler::default();
-        c.record(t0, d, true);
-        c.record(t0, d, true);
-        assert!(!c.record(t0, d, true));
+        for _ in 0..SLOW_STRIKES * 2 {
+            assert!(!c.record(t0, Duration::from_secs(5), true));
+        }
     }
 
     #[test]
