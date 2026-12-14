@@ -2,11 +2,12 @@
 //! short list the user picks on the 後處理 page (at most [`MAX_ROTATION`]).
 //!
 //! The "current style" is Handy's `post_process_selected_prompt_id`, the same
-//! setting the prompt picker changes, so there is one source of truth. A
-//! rotation press only changes it on this Mac: unlike the settings page it
-//! does not push to the iPhone (`shared::push`). The choice stays until the
+//! setting the prompt picker changes. A rotation press only changes it on this
+//! Mac: the choice shared with the iPhone is remembered apart from it
+//! ([`AtypeConfig::shared_command_prompt_id`]). The choice stays until the
 //! next press. Presses while a session records or processes are ignored, and
 //! each session uses the style it started with ([`super::begin_session`]).
+//! With AI post-processing off there is no rotation.
 //!
 //! Hooks into Handy code (each a one-line call):
 //! - `actions::ACTION_MAP` → [`CycleStyleAction`] for the `cycle_ai_style` binding
@@ -15,7 +16,7 @@
 
 use super::config::{self, AtypeConfig};
 use super::prompts::{EMAIL_ID, SMART_ID};
-use crate::settings::{get_settings, write_settings, LLMPrompt};
+use crate::settings::{get_settings, write_settings, AppSettings, LLMPrompt};
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -29,6 +30,11 @@ pub const MAX_ROTATION: usize = 5;
 
 /// Tray menu item ids are `ai_style:<prompt id>`.
 pub const MENU_PREFIX: &str = "ai_style:";
+
+/// Whether `binding_id` is only registered while AI post-processing is on.
+pub fn needs_post_processing(binding_id: &str) -> bool {
+    binding_id == "transcribe_with_post_process" || binding_id == BINDING_ID
+}
 
 /// The starting rotation for new and existing users: 萬用口令 → 正式信件／回信.
 pub fn default_rotation() -> Vec<String> {
@@ -142,6 +148,15 @@ fn changed(app: &AppHandle) {
     crate::tray::update_tray_menu(app);
 }
 
+/// Change this Mac's selection, first remembering the shared choice if no
+/// sync has recorded it yet.
+pub(super) fn select_on_this_mac(settings: &mut AppSettings, cfg: &mut AtypeConfig, id: &str) {
+    if cfg.shared_command_prompt_id.is_none() {
+        cfg.shared_command_prompt_id = settings.post_process_selected_prompt_id.clone();
+    }
+    settings.post_process_selected_prompt_id = Some(id.to_string());
+}
+
 /// Make `id` the current style on this Mac only (no iPhone push).
 fn set_current(app: &AppHandle, id: &str) -> bool {
     let mut settings = get_settings(app);
@@ -150,7 +165,9 @@ fn set_current(app: &AppHandle, id: &str) -> bool {
         return false;
     }
     if settings.post_process_selected_prompt_id.as_deref() != Some(id) {
-        settings.post_process_selected_prompt_id = Some(id.to_string());
+        let mut cfg = config::load(app);
+        select_on_this_mac(&mut settings, &mut cfg, id);
+        config::save(app, &cfg);
         write_settings(app, settings);
     }
     changed(app);
@@ -165,6 +182,9 @@ pub fn cycle(app: &AppHandle) {
         return;
     }
     let settings = get_settings(app);
+    if !settings.post_process_enabled {
+        return;
+    }
     let cfg: AtypeConfig = config::load(app);
     let Some(step) = next(
         &cfg.style_rotation,
@@ -185,10 +205,11 @@ pub fn cycle(app: &AppHandle) {
 
 /// A click on a style in the menu bar's 「AI 風格」 list.
 pub fn select(app: &AppHandle, id: &str) {
-    if crate::tray::is_busy(app) {
-        return;
+    if !crate::tray::is_busy(app) {
+        set_current(app, id);
     }
-    set_current(app, id);
+    // The click already toggled the native check mark.
+    crate::tray::rebuild_menu(app);
 }
 
 /// The settings page saved a new rotation (already sanitized).

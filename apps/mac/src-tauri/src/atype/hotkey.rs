@@ -135,14 +135,14 @@ fn fkey_is_down(binding: &str) -> bool {
     extern "C" {
         fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
     }
-    // kCGEventSourceStateCombinedSessionState; kVK_F1 / kVK_F2.
-    const COMBINED_SESSION_STATE: i32 = 0;
+    // kCGEventSourceStateHIDSystemState; kVK_F1 / kVK_F2.
+    const HID_SYSTEM_STATE: i32 = 1;
     let keycode = match binding.parse::<Hotkey>().ok().and_then(|h| h.key) {
         Some(Key::F1) => 0x7A,
         Some(Key::F2) => 0x78,
         _ => return false,
     };
-    unsafe { CGEventSourceKeyState(COMBINED_SESSION_STATE, keycode) }
+    unsafe { CGEventSourceKeyState(HID_SYSTEM_STATE, keycode) }
 }
 
 #[cfg(not(target_os = "macos"))]

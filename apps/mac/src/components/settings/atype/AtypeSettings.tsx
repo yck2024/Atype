@@ -36,6 +36,7 @@ const toConfig = (view: AtypeConfigView): AtypeConfig => ({
   profile: view.profile,
   command_timeout_ms: view.command_timeout_ms,
   shared_synced_at: null,
+  shared_command_prompt_id: null,
   // Edited with setStyleRotation; the backend keeps the stored value.
   style_rotation: [],
 });

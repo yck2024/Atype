@@ -240,6 +240,11 @@ pub fn update_tray_menu(app: &AppHandle) {
     sync_tray(app);
 }
 
+/// Like [`update_tray_menu`], but rebuilds even when the inputs are unchanged.
+pub fn rebuild_menu(app: &AppHandle) {
+    sync_tray_with(app, |inner| inner.applied_menu = None);
+}
+
 /// Records the current desired tray state and schedules one apply on the main
 /// thread (or lets an already-pending apply pick it up). Never blocks on the
 /// main thread.
@@ -333,7 +338,7 @@ fn compute_desired(app: &AppHandle, icon_state: TrayIconState) -> TrayDesired {
         .collect();
     downloaded_models.sort_by(|a, b| a.1.cmp(&b.1));
 
-    let ai_styles = if cfg!(target_os = "macos") {
+    let ai_styles = if cfg!(target_os = "macos") && settings.post_process_enabled {
         crate::atype::style::menu_entries(
             &crate::atype::config::load(app).style_rotation,
             &settings.post_process_prompts,

@@ -75,6 +75,7 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
         .filter(|d| !d.is_empty());
     incoming.defaults_version = stored.defaults_version;
     incoming.shared_synced_at = stored.shared_synced_at.clone();
+    incoming.shared_command_prompt_id = stored.shared_command_prompt_id.clone();
     incoming.style_rotation = stored.style_rotation.clone();
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming

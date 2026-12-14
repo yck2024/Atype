@@ -87,34 +87,17 @@ fn apply_v7(s: &mut AppSettings) -> bool {
     move_mac_default(s, "transcribe_with_post_process", OLD_POST_PROCESS_DEFAULT)
 }
 
-/// Fallback for the AI style shortcut when Shift+F2 is already in use.
-pub const ALT_CYCLE_STYLE_BINDING: &str = "option+shift+f2";
-
 /// Version 8: Shift+F2 steps the AI style rotation on macOS. The binding is
 /// merged in from the defaults when settings load (and `atype.json` gets the
 /// 萬用口令 → 正式信件／回信 rotation from its defaults); this makes sure it is
-/// there and, when another shortcut already uses Shift+F2, moves the new one
-/// to Option+Shift+F2 so the existing shortcut keeps working.
+/// there.
 fn apply_v8(s: &mut AppSettings) {
     if !cfg!(target_os = "macos") {
         return;
     }
     let id = super::style::BINDING_ID;
-    let Some(default) = crate::settings::get_default_settings().bindings.remove(id) else {
-        return;
-    };
-    let current = s
-        .bindings
-        .entry(id.to_string())
-        .or_insert(default)
-        .current_binding
-        .clone();
-    if super::hotkey::fkey_conflict(s, id, &current)
-        && !super::hotkey::fkey_conflict(s, id, ALT_CYCLE_STYLE_BINDING)
-    {
-        if let Some(binding) = s.bindings.get_mut(id) {
-            binding.current_binding = ALT_CYCLE_STYLE_BINDING.to_string();
-        }
+    if let Some(default) = crate::settings::get_default_settings().bindings.remove(id) {
+        s.bindings.entry(id.to_string()).or_insert(default);
     }
 }
 
@@ -427,17 +410,8 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn v8_keeps_a_shift_f2_the_user_already_uses() {
+    fn v8_keeps_a_rotation_key_the_user_picked() {
         let id = crate::atype::style::BINDING_ID;
-        for taken in ["shift+f2", "fn+shift+f2"] {
-            let mut s = crate::settings::get_default_settings();
-            set_post_process(&mut s, taken, "f2");
-            apply_v8(&mut s);
-            assert_eq!(post_process(&s), (taken, "f2"));
-            assert_eq!(s.bindings[id].current_binding, ALT_CYCLE_STYLE_BINDING);
-            assert_eq!(s.bindings[id].default_binding, "shift+f2");
-        }
-        // A rotation key the user picked earlier is kept.
         let mut s = crate::settings::get_default_settings();
         s.bindings.get_mut(id).unwrap().current_binding = "option+f2".into();
         apply_v8(&mut s);

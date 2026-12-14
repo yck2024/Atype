@@ -1131,6 +1131,11 @@ profile: string;
  */
 shared_synced_at: string | null; 
 /**
+ * The `command_prompt_id` of the shared file, kept apart from this Mac's
+ * selection, which Shift+F2 changes. Managed by the app.
+ */
+shared_command_prompt_id: string | null; 
+/**
  * Prompt ids Shift+F2 steps through, in order (at most
  * `style::MAX_ROTATION`). Mac only; not shared with the iPhone. Edited
  * with `set_style_rotation`, not `set_atype_config`.
