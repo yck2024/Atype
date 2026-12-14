@@ -186,10 +186,11 @@ mod tests {
     fn parses_legacy_f1_as_the_same_accelerator_for_validation_and_registration() {
         use super::parse_shortcut;
         assert_eq!(validate_shortcut("fn+f1"), Ok(()));
+        assert_eq!(validate_shortcut("fn+f2"), Ok(()));
         assert_eq!(parse_shortcut("fn+shift+f1"), parse_shortcut("shift+f1"));
         assert_eq!(parse_shortcut("Function + F1"), parse_shortcut("f1"));
         for invalid in [
-            "fn+f2",
+            "fn+f3",
             "f1+shift",
             "option++f1",
             "fn+f1+shift",

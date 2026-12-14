@@ -1,6 +1,7 @@
-//! macOS sends a synthetic Fn flag with F1 events even in standard function-key
-//! mode. The event tap needs that flag to match; bindings and Carbon accelerators
-//! treat it as part of F1, not as a separate modifier.
+//! macOS sends a synthetic Fn flag with F1 and F2 events (Atype's default
+//! shortcuts) even in standard function-key mode. The event tap needs that flag
+//! to match; bindings and Carbon accelerators treat it as part of the key, not
+//! as a separate modifier.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -13,12 +14,12 @@ use tauri_plugin_global_shortcut::{Code, Shortcut};
 use crate::settings::AppSettings;
 use crate::transcription_coordinator::InputSource;
 
-fn is_macos_f1(hotkey: Hotkey) -> bool {
-    cfg!(target_os = "macos") && hotkey.key == Some(Key::F1)
+fn is_macos_fkey(hotkey: Hotkey) -> bool {
+    cfg!(target_os = "macos") && matches!(hotkey.key, Some(Key::F1 | Key::F2))
 }
 
 pub(crate) fn without_synthetic_fn(mut hotkey: Hotkey) -> Hotkey {
-    if is_macos_f1(hotkey) {
+    if is_macos_fkey(hotkey) {
         hotkey.modifiers.remove(Modifiers::FN);
     }
     hotkey
@@ -30,14 +31,14 @@ pub fn parse(binding: &str) -> handy_keys::Result<Hotkey> {
 
 pub fn canonical(binding: &str) -> Cow<'_, str> {
     match parse(binding) {
-        Ok(hotkey) if is_macos_f1(hotkey) => Cow::Owned(hotkey.to_handy_string()),
+        Ok(hotkey) if is_macos_fkey(hotkey) => Cow::Owned(hotkey.to_handy_string()),
         _ => Cow::Borrowed(binding),
     }
 }
 
 pub fn for_tap(binding: &str) -> handy_keys::Result<Hotkey> {
     let mut hotkey = binding.parse()?;
-    if is_macos_f1(hotkey) {
+    if is_macos_fkey(hotkey) {
         hotkey.modifiers.insert(Modifiers::FN);
     }
     Ok(hotkey)
@@ -50,9 +51,10 @@ pub fn for_tauri(binding: &str) -> Cow<'_, str> {
         token.eq_ignore_ascii_case("fn") || token.eq_ignore_ascii_case("function")
     };
     if cfg!(target_os = "macos")
-        && tokens
-            .clone()
-            .any(|token| token.trim().eq_ignore_ascii_case("f1"))
+        && tokens.clone().any(|token| {
+            let token = token.trim();
+            token.eq_ignore_ascii_case("f1") || token.eq_ignore_ascii_case("f2")
+        })
         && tokens.clone().any(is_fn)
     {
         Cow::Owned(
@@ -68,16 +70,16 @@ pub fn for_tauri(binding: &str) -> Cow<'_, str> {
     }
 }
 
-pub fn is_f1_binding(binding: &str) -> bool {
-    cfg!(target_os = "macos") && binding.parse().is_ok_and(is_macos_f1)
+pub fn is_fkey_binding(binding: &str) -> bool {
+    cfg!(target_os = "macos") && binding.parse().is_ok_and(is_macos_fkey)
 }
 
 type Owner = (String, InputSource);
 
 #[derive(Default)]
-struct F1Owners(HashMap<u32, Owner>);
+struct FKeyOwners(HashMap<u32, Owner>);
 
-impl F1Owners {
+impl FKeyOwners {
     fn update(
         &mut self,
         shortcut: Shortcut,
@@ -105,16 +107,16 @@ pub fn update_tauri_registration(
     registering: bool,
     operation: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    if !cfg!(target_os = "macos") || shortcut.key != Code::F1 {
+    if !cfg!(target_os = "macos") || !matches!(shortcut.key, Code::F1 | Code::F2) {
         return operation(app);
     }
     let (tx, rx) = mpsc::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
-        if handle.try_state::<Mutex<F1Owners>>().is_none() {
-            handle.manage(Mutex::new(F1Owners::default()));
+        if handle.try_state::<Mutex<FKeyOwners>>().is_none() {
+            handle.manage(Mutex::new(FKeyOwners::default()));
         }
-        let result = handle.state::<Mutex<F1Owners>>().lock().unwrap().update(
+        let result = handle.state::<Mutex<FKeyOwners>>().lock().unwrap().update(
             shortcut,
             owner,
             registering,
@@ -126,11 +128,11 @@ pub fn update_tauri_registration(
     rx.recv().map_err(|err| err.to_string())?
 }
 
-pub fn f1_conflict(settings: &AppSettings, id: &str, binding: &str) -> bool {
+pub fn fkey_conflict(settings: &AppSettings, id: &str, binding: &str) -> bool {
     let Ok(candidate) = parse(binding) else {
         return false;
     };
-    is_macos_f1(candidate)
+    is_macos_fkey(candidate)
         && settings.bindings.iter().any(|(other_id, other)| {
             other_id != id && parse(&other.current_binding).is_ok_and(|key| key == candidate)
         })
@@ -148,6 +150,26 @@ mod tests {
     }
 
     #[test]
+    fn f2_is_treated_like_f1() {
+        assert_eq!(canonical("fn+f2"), "f2");
+        assert_eq!(canonical("Shift_Right + Function + F2"), "shift_right+f2");
+        assert_eq!(for_tap("f2").unwrap(), "fn+f2".parse().unwrap());
+        assert_eq!(for_tauri("fn+f2"), "f2");
+        assert!(is_fkey_binding("f2"));
+        let mut settings = crate::settings::get_default_settings();
+        settings
+            .bindings
+            .get_mut("transcribe")
+            .unwrap()
+            .current_binding = "fn+f2".into();
+        assert!(fkey_conflict(
+            &settings,
+            "transcribe_with_post_process",
+            "f2"
+        ));
+    }
+
+    #[test]
     fn f1_alone_gets_fn_for_the_existing_tap() {
         assert_eq!(for_tap("f1").unwrap(), "fn+f1".parse().unwrap());
         assert_eq!(
@@ -158,8 +180,8 @@ mod tests {
             "option+space",
             "fn",
             "fn+space",
-            "f2",
-            "fn+f2",
+            "f3",
+            "fn+f3",
             "fn+f20",
             "f24",
         ] {
@@ -170,7 +192,7 @@ mod tests {
 
     #[test]
     fn f1_unregistration_requires_the_successful_binding_and_backend() {
-        let mut owners = F1Owners::default();
+        let mut owners = FKeyOwners::default();
         let shortcut: Shortcut = "f1".parse().unwrap();
         let alias: Shortcut = for_tauri("fn+f1").parse().unwrap();
         let main = ("transcribe".into(), InputSource::Tauri);
@@ -226,15 +248,15 @@ mod tests {
                 .get_mut("transcribe_with_post_process")
                 .unwrap()
                 .current_binding = existing.into();
-            assert!(f1_conflict(&settings, "transcribe", candidate));
-            assert!(f1_conflict(&settings, "cancel", candidate));
-            assert!(!f1_conflict(
+            assert!(fkey_conflict(&settings, "transcribe", candidate));
+            assert!(fkey_conflict(&settings, "cancel", candidate));
+            assert!(!fkey_conflict(
                 &settings,
                 "transcribe_with_post_process",
                 candidate
             ));
-            assert!(!f1_conflict(&settings, "transcribe", "command+f1"));
+            assert!(!fkey_conflict(&settings, "transcribe", "command+f1"));
         }
-        assert!(!f1_conflict(&settings, "transcribe", "escape"));
+        assert!(!fkey_conflict(&settings, "transcribe", "escape"));
     }
 }

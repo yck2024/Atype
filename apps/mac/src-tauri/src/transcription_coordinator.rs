@@ -49,7 +49,7 @@ struct PendingPress {
     /// within the threshold (a tap). An unlocked pending press is a key we
     /// believe is still held.
     locked: bool,
-    f1_source: Option<InputSource>,
+    fkey_source: Option<InputSource>,
 }
 
 impl PendingPress {
@@ -78,7 +78,7 @@ struct Hold {
     /// ignored. Always set for toggle; set for hold-or-toggle once a release
     /// has been classified as a tap.
     locked: bool,
-    f1_source: Option<InputSource>,
+    fkey_source: Option<InputSource>,
 }
 
 /// What to do with an input that arrives while the pipeline is busy
@@ -150,9 +150,9 @@ struct InputEvent {
 }
 
 impl InputEvent {
-    fn f1_source(&self) -> Option<InputSource> {
+    fn fkey_source(&self) -> Option<InputSource> {
         (self.source != InputSource::External
-            && crate::atype::hotkey::is_f1_binding(&self.hotkey_string))
+            && crate::atype::hotkey::is_fkey_binding(&self.hotkey_string))
         .then_some(self.source)
     }
 
@@ -276,16 +276,16 @@ impl CoordinatorState {
             Stage::Idle => None,
         };
         let hold_to_talk = input.mode != ShortcutActivation::Toggle && !self.is_locked();
-        let f1_source = self
+        let fkey_source = self
             .hold
             .as_ref()
-            .and_then(|hold| hold.f1_source)
+            .and_then(|hold| hold.fkey_source)
             .or_else(|| {
                 self.pending_press
                     .as_ref()
-                    .and_then(|press| press.f1_source)
+                    .and_then(|press| press.fkey_source)
             });
-        let crosses_secure_input = match (f1_source, input.source) {
+        let crosses_secure_input = match (fkey_source, input.source) {
             #[cfg(target_os = "macos")]
             (Some(InputSource::HandyKeys), InputSource::Carbon)
             | (Some(InputSource::Carbon), InputSource::HandyKeys) => true,
@@ -361,7 +361,7 @@ impl CoordinatorState {
                     self.pending_press = Some(PendingPress {
                         // Toggle never ends on a release: locked from the start.
                         locked: input.mode == ShortcutActivation::Toggle,
-                        f1_source: input.f1_source(),
+                        fkey_source: input.fkey_source(),
                         binding_id: input.binding_id,
                         hotkey_string: input.hotkey_string,
                         pressed_at: now,
@@ -383,13 +383,13 @@ impl CoordinatorState {
                 Stage::Idle => {
                     // Toggle never ends on a release: locked from the start.
                     let locked = input.mode == ShortcutActivation::Toggle;
-                    let f1_source = input.f1_source();
+                    let fkey_source = input.fkey_source();
                     return Some(self.begin_recording(
                         input.binding_id,
                         input.hotkey_string,
                         now,
                         locked,
-                        f1_source,
+                        fkey_source,
                     ));
                 }
                 Stage::Recording(id) if id == &input.binding_id => {
@@ -522,14 +522,14 @@ impl CoordinatorState {
         if self.pending_release.is_some() || self.is_locked() {
             return false;
         }
-        if self.hold.as_ref().and_then(|hold| hold.f1_source) == Some(departing) {
+        if self.hold.as_ref().and_then(|hold| hold.fkey_source) == Some(departing) {
             self.on_cancel(true);
             return true;
         }
         if self
             .pending_press
             .as_ref()
-            .and_then(|press| press.f1_source)
+            .and_then(|press| press.fkey_source)
             == Some(departing)
         {
             self.pending_press = None;
@@ -550,7 +550,7 @@ impl CoordinatorState {
             pending.hotkey_string,
             pending.pressed_at,
             pending.locked,
-            pending.f1_source,
+            pending.fkey_source,
         ))
     }
 
@@ -572,13 +572,13 @@ impl CoordinatorState {
         hotkey_string: String,
         pressed_at: Instant,
         locked: bool,
-        f1_source: Option<InputSource>,
+        fkey_source: Option<InputSource>,
     ) -> Effect {
         self.stage = Stage::Recording(binding_id.clone());
         self.hold = Some(Hold {
             pressed_at,
             locked,
-            f1_source,
+            fkey_source,
         });
         Effect::Start {
             binding_id,

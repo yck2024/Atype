@@ -55,7 +55,7 @@ enum ManagerCommand {
         response: Sender<Result<(), String>>,
     },
     #[cfg(target_os = "macos")]
-    ResetF1(Sender<()>),
+    ResetFKeys(Sender<()>),
     Shutdown,
 }
 
@@ -175,13 +175,13 @@ impl HandyKeysState {
                         let _ = response.send(result);
                     }
                     #[cfg(target_os = "macos")]
-                    ManagerCommand::ResetF1(done) => {
-                        let f1_bindings: Vec<_> = hotkey_to_binding
+                    ManagerCommand::ResetFKeys(done) => {
+                        let fkey_bindings: Vec<_> = hotkey_to_binding
                             .values()
-                            .filter(|(_, key)| crate::atype::hotkey::is_f1_binding(key))
+                            .filter(|(_, key)| crate::atype::hotkey::is_fkey_binding(key))
                             .cloned()
                             .collect();
-                        for (id, key) in f1_bindings {
+                        for (id, key) in fkey_bindings {
                             if let Err(e) = Self::do_unregister(
                                 &manager,
                                 &mut binding_to_hotkey,
@@ -301,12 +301,12 @@ impl HandyKeysState {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn reset_f1_for_secure_input(&self) -> Result<(), String> {
+    pub fn reset_fkeys_for_secure_input(&self) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         self.command_sender
             .lock()
             .map_err(|_| "Failed to lock command_sender")?
-            .send(ManagerCommand::ResetF1(tx))
+            .send(ManagerCommand::ResetFKeys(tx))
             .map_err(|_| "Failed to send F1 reset command")?;
         rx.recv()
             .map_err(|_| "Failed to receive F1 reset response".into())

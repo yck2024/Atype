@@ -168,8 +168,8 @@
         "none": "No shortcuts configured",
         "notFound": "Shortcut not found",
         "pressKeys": "Press keys...",
-        "secureInputCapture": "macOS Secure Input is on, so Atype is recording from this window. F1 still works: if F1 changes brightness, press fn + F1. Modifier-only shortcuts and other fn combinations can't be recorded until Secure Input is released.",
-        "secureInputCaptureWithCulprit": "{{name}} is holding macOS Secure Input, so Atype is recording from this window. F1 still works: if F1 changes brightness, press fn + F1. Modifier-only shortcuts and other fn combinations can't be recorded until Secure Input is released.",
+        "secureInputCapture": "macOS Secure Input is on, so Atype is recording from this window. F1 and F2 still work: if they change brightness, hold fn with them. Modifier-only shortcuts and other fn combinations can't be recorded until Secure Input is released.",
+        "secureInputCaptureWithCulprit": "{{name}} is holding macOS Secure Input, so Atype is recording from this window. F1 and F2 still work: if they change brightness, hold fn with them. Modifier-only shortcuts and other fn combinations can't be recorded until Secure Input is released.",
         "bindings": {
           "transcribe": {
             "name": "Transcribe Shortcut",
@@ -214,7 +214,7 @@
       }
     },
     "atype": {
-      "functionKeyHint": "If F1 changes the screen brightness instead, press fn + F1, or turn on \"Use F1, F2, etc. keys as standard function keys\" in System Settings → Keyboard → Keyboard Shortcuts… → Function Keys. You can also click the key above to pick another one.",
+      "functionKeyHint": "If {{key}} changes the screen brightness instead, press fn + {{key}}, or turn on \"Use F1, F2, etc. keys as standard function keys\" in System Settings → Keyboard → Keyboard Shortcuts… → Function Keys. You can also click the key above to pick another one.",
       "usage": {
         "title": "My Usage",
         "description": "Counted from your second brain",

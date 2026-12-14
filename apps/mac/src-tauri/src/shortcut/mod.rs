@@ -199,7 +199,7 @@ pub fn change_binding(
         }
     };
 
-    if crate::atype::hotkey::f1_conflict(&settings, &id, &binding) {
+    if crate::atype::hotkey::fkey_conflict(&settings, &id, &binding) {
         return Err(format!(
             "shortcut-conflict:{}",
             crate::atype::hotkey::canonical(&binding)
@@ -497,7 +497,7 @@ fn register_all_shortcuts_for_implementation(
         if let Err(e) =
             validate_shortcut_for_implementation(&binding.current_binding, implementation)
         {
-            if crate::atype::hotkey::f1_conflict(
+            if crate::atype::hotkey::fkey_conflict(
                 &current_settings,
                 id,
                 &default_binding.current_binding,

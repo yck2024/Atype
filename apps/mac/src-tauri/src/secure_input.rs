@@ -416,7 +416,7 @@ mod imp {
                         if let Some(tap) =
                             app.try_state::<crate::shortcut::handy_keys::HandyKeysState>()
                         {
-                            if let Err(e) = tap.reset_f1_for_secure_input() {
+                            if let Err(e) = tap.reset_fkeys_for_secure_input() {
                                 warn!("SecureInput: failed to reset tap F1: {e}");
                             }
                         }
@@ -908,7 +908,12 @@ mod tests {
 
     #[test]
     fn f1_is_shadowed_through_carbon_in_both_stored_forms() {
-        for (raw, expected) in [("f1", "f1"), ("fn+f1", "f1"), ("fn+shift+f1", "shift+f1")] {
+        for (raw, expected) in [
+            ("f1", "f1"),
+            ("fn+f1", "f1"),
+            ("fn+shift+f1", "shift+f1"),
+            ("fn+f2", "f2"),
+        ] {
             match plan_fallback_binding("transcribe", &binding("transcribe", raw)) {
                 ShadowPlan::Shadow { shadow, degraded } => {
                     assert!(!degraded);
@@ -918,7 +923,7 @@ mod tests {
             }
         }
         assert!(matches!(
-            plan_fallback_binding("transcribe", &binding("transcribe", "fn+f2")),
+            plan_fallback_binding("transcribe", &binding("transcribe", "fn+f3")),
             ShadowPlan::Uncovered
         ));
     }
