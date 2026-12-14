@@ -118,6 +118,7 @@ fn session_prompt() -> Option<String> {
 /// from the previous session.
 pub fn begin_session(app: &AppHandle, command: bool) {
     COMMAND_UPGRADE.store(false, std::sync::atomic::Ordering::SeqCst);
+    shared::sync(app);
     let style = style::current(app);
     *SESSION_PROMPT.lock().unwrap_or_else(|e| e.into_inner()) =
         style.as_ref().map(|s| s.id.clone());

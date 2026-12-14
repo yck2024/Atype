@@ -181,6 +181,7 @@ pub fn cycle(app: &AppHandle) {
         debug!("Atype style: rotation press ignored while a session is running");
         return;
     }
+    super::shared::sync(app);
     let settings = get_settings(app);
     if !settings.post_process_enabled {
         return;
@@ -206,6 +207,7 @@ pub fn cycle(app: &AppHandle) {
 /// A click on a style in the menu bar's 「AI 風格」 list.
 pub fn select(app: &AppHandle, id: &str) {
     if !crate::tray::is_busy(app) {
+        super::shared::sync(app);
         set_current(app, id);
     }
     // The click already toggled the native check mark.

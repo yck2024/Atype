@@ -3,9 +3,10 @@
 //! `atype-shared.json` lives in the second-brain folder (iCloud Drive /
 //! service-db/Atype by default) and has the same shape as the iPhone's
 //! `SharedConfig` (apps/ios/AtypeCore). The newest `updated_at` wins:
-//! - [`sync`] (startup, before each dictation, when the settings page loads)
-//!   applies a file newer than the last sync, or creates the file from the
-//!   local state when it does not exist yet;
+//! - [`sync`] (startup, when a dictation starts and is processed, before a
+//!   Mac style change, when the settings page loads) applies a file newer than
+//!   the last sync, or creates the file from the local state when it does not
+//!   exist yet;
 //! - [`push`] (after any local prompt or dictionary change) writes the local
 //!   state with a fresh timestamp.
 //!
