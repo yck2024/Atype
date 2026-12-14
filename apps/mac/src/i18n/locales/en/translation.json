@@ -416,12 +416,16 @@
       "overlay": {
         "style": {
           "title": "Overlay",
-          "description": "Choose the recording overlay: None hides it, Minimal shows a compact pill, Live shows transcription in real time as you speak (streaming-capable models only — look for the Streaming badge in the model picker). On Linux 'None' is recommended.",
+          "description": "Choose the recording overlay: None hides it, Minimal shows a compact pill, Live shows the words in real time as you speak. On Linux 'None' is recommended.",
           "options": {
             "none": "None",
             "minimal": "Minimal",
             "live": "Live"
           }
+        },
+        "livePreview": {
+          "title": "Live Words While Recording",
+          "description": "With the Live overlay, show the words recognised so far while you hold the key, updated about once a second. Models without streaming do this by re-transcribing the recording as you talk; the pasted text still comes from the full transcription when you let go. Turns itself off for a recording if the model is too slow on this Mac."
         },
         "position": {
           "title": "Overlay Position",

@@ -485,8 +485,15 @@ impl ShortcutAction for TranscribeAction {
         } else {
             VadPolicy::Offline
         };
+        // Atype: models that don't stream still show the words while recording,
+        // through a periodic preview on the Live card (display-only).
+        let live_preview = settings.overlay_style == OverlayStyle::Live
+            && !model_supports_streaming
+            && crate::atype::live_preview_enabled(app);
         if model_supports_streaming {
             tm.start_stream();
+        } else if live_preview {
+            tm.start_live_preview();
         }
         let plan_elapsed = plan_started.elapsed();
 
@@ -498,7 +505,9 @@ impl ShortcutAction for TranscribeAction {
         // it can mark the session before the card shows.
         crate::atype::begin_session(app, self.post_process);
         match settings.overlay_style {
-            OverlayStyle::Live if model_supports_streaming => utils::show_streaming_overlay(app),
+            OverlayStyle::Live if model_supports_streaming || live_preview => {
+                utils::show_streaming_overlay(app)
+            }
             OverlayStyle::Live | OverlayStyle::Minimal => show_recording_overlay(app),
             OverlayStyle::None => {} // show_overlay_state no-ops on None anyway
         }
@@ -628,6 +637,9 @@ impl ShortcutAction for TranscribeAction {
         // Capture this before finalizing the stream so every later working state
         // targets the same overlay that was shown for this transcription.
         let use_streaming_overlay = should_use_streaming_overlay(style, tm.is_streaming());
+        // Atype: a live-preview card shows the final text in place of the
+        // preview once the full pass is done.
+        let replace_preview = use_streaming_overlay && tm.is_live_preview();
         if use_streaming_overlay {
             tm.emit_stream_working(StreamWorkKind::Transcribing);
         } else {
@@ -746,6 +758,9 @@ impl ShortcutAction for TranscribeAction {
                                 utils::redact_text(&transcription)
                             );
 
+                            if replace_preview {
+                                tm.show_final_text(&transcription);
+                            }
                             if post_process {
                                 if use_streaming_overlay {
                                     tm.emit_stream_working(StreamWorkKind::Polishing);

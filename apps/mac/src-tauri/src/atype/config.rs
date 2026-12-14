@@ -54,6 +54,11 @@ pub struct AtypeConfig {
     /// `style::MAX_ROTATION`). Mac only; not shared with the iPhone. Edited
     /// with `set_style_rotation`, not `set_atype_config`.
     pub style_rotation: Vec<String>,
+    /// While recording, show the words recognised so far on the Live
+    /// recording card, for models that do not stream (see
+    /// `atype::live_preview`). Mac only. Edited with `set_live_preview`, not
+    /// `set_atype_config`.
+    pub live_preview: bool,
 }
 
 impl Default for AtypeConfig {
@@ -71,6 +76,7 @@ impl Default for AtypeConfig {
             shared_synced_at: None,
             shared_command_prompt_id: None,
             style_rotation: super::style::default_rotation(),
+            live_preview: true,
         }
     }
 }
