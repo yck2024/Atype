@@ -150,7 +150,7 @@ pub fn set_style_rotation(app: AppHandle, ids: Vec<String>) -> Result<StyleRotat
 #[tauri::command]
 #[specta::specta]
 pub fn get_live_preview(app: AppHandle) -> Result<bool, String> {
-    Ok(config::load(&app).live_preview)
+    config::update(&app, |cfg| cfg.live_preview)
 }
 
 #[tauri::command]

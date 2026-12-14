@@ -168,27 +168,31 @@ impl StreamRouter {
         Some((id, rx))
     }
 
-    fn stop_preview(&self, begin_handoff: impl FnOnce(bool)) -> Option<u64> {
+    fn stop_preview(&self, begin_handoff: impl FnOnce(u64)) -> Option<u64> {
         let mut route = self.route.lock().unwrap();
-        let preview = route.as_mut().filter(|route| route.preview.is_some());
-        begin_handoff(preview.is_some());
-        let route = preview?;
-        route.preview.as_ref()?.cancel();
+        let route = route.as_mut()?;
+        let token = route.preview.as_ref()?;
+        begin_handoff(route.id);
+        token.cancel();
         route.tx.take();
         self.open.store(false, Ordering::Relaxed);
         Some(route.id)
     }
 
-    fn dispatch_preview<T>(&self, id: u64, dispatch: impl FnOnce() -> Option<T>) -> Option<T> {
+    fn dispatch<T>(&self, id: u64, dispatch: impl FnOnce() -> Option<T>) -> Option<T> {
         let route = self.route.lock().unwrap();
         route.as_ref().filter(|route| {
             route.id == id
-                && route
+                && !route
                     .preview
                     .as_ref()
-                    .is_some_and(|token| !token.is_cancelled())
+                    .is_some_and(CancelToken::is_cancelled)
         })?;
         dispatch()
+    }
+
+    fn is_current(&self, id: u64) -> bool {
+        self.dispatch(id, || Some(())).is_some()
     }
 
     fn take_stream(&self) -> Option<mpsc::Sender<StreamCmd>> {
@@ -266,49 +270,162 @@ impl Drop for LoadingGuard {
     }
 }
 
-#[derive(Default)]
-struct EngineSlot {
+struct EngineSlot<E = LoadedEngine> {
     model_id: Option<String>,
-    engine: Option<LoadedEngine>,
+    engine: Option<E>,
     generation: u64,
     loading: bool,
-    preview_in_flight: bool,
-    preview_handoff: bool,
+    lease: Option<RecordingLease>,
 }
 
-impl EngineSlot {
+/// One recording's claim on the model, from a preview decode until its final
+/// pass takes the engine.
+#[derive(Clone, Copy)]
+struct RecordingLease {
+    id: u64,
+    released: bool,
+}
+
+impl<E> Default for EngineSlot<E> {
+    fn default() -> Self {
+        Self {
+            model_id: None,
+            engine: None,
+            generation: 0,
+            loading: false,
+            lease: None,
+        }
+    }
+}
+
+impl<E> EngineSlot<E> {
+    fn is_checked_out(&self) -> bool {
+        self.model_id.is_some() && self.engine.is_none()
+    }
+
+    fn is_handing_off(&self) -> bool {
+        self.lease.is_some_and(|lease| lease.released)
+    }
+
     fn is_busy(&self) -> bool {
-        self.preview_handoff || (self.model_id.is_some() && self.engine.is_none())
+        self.is_handing_off() || self.is_checked_out()
+    }
+
+    fn is_reserved_for(&self, checkout: Checkout) -> bool {
+        matches!(
+            (self.lease, checkout),
+            (Some(lease), Checkout::Recording(Some(id))) if lease.id == id
+        )
+    }
+
+    fn must_wait(&self, checkout: Checkout) -> bool {
+        match checkout {
+            Checkout::Recording(_) => {
+                self.loading || (self.is_reserved_for(checkout) && self.is_checked_out())
+            }
+            Checkout::Immediate => self.loading && !self.is_busy(),
+            Checkout::Preview(_) => false,
+        }
+    }
+
+    fn check_out(&mut self, checkout: Checkout) -> Result<(String, E)> {
+        let reserved = self.is_reserved_for(checkout);
+        if !reserved && self.is_busy() {
+            anyhow::bail!("Transcription model is busy.");
+        }
+        if self.loading {
+            anyhow::bail!("Transcription model is loading.");
+        }
+        let model_id = self
+            .model_id
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Model is not loaded for transcription."))?;
+        let engine = self
+            .engine
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("Transcription model is busy."))?;
+        if let Checkout::Preview(id) = checkout {
+            self.lease = Some(RecordingLease {
+                id,
+                released: false,
+            });
+        } else if reserved {
+            self.lease = None;
+        }
+        Ok((model_id, engine))
+    }
+
+    /// Returns the engine when a model switch or unload made it stale.
+    fn check_in(
+        &mut self,
+        generation: u64,
+        preview_id: Option<u64>,
+        engine: Option<E>,
+    ) -> Option<E> {
+        if self
+            .lease
+            .is_some_and(|lease| Some(lease.id) == preview_id && !lease.released)
+        {
+            self.lease = None;
+        }
+        if generation != self.generation {
+            return engine;
+        }
+        self.engine = engine;
+        if self.engine.is_none() {
+            self.model_id = None;
+        }
+        None
+    }
+
+    fn begin_handoff(&mut self, id: u64) {
+        let checked_out = self.is_checked_out();
+        match &mut self.lease {
+            Some(lease) if lease.id == id => lease.released = true,
+            _ if !checked_out => self.lease = Some(RecordingLease { id, released: true }),
+            _ => {}
+        }
+    }
+
+    fn end_handoff(&mut self) {
+        if self.is_handing_off() {
+            self.lease = None;
+        }
+    }
+
+    fn may_unload_immediately(&self) -> bool {
+        self.model_id.is_some() && !self.is_handing_off()
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Checkout {
-    Preview,
+    Preview(u64),
     Immediate,
-    Recording,
+    Recording(Option<u64>),
 }
 
 struct EngineLease<'a> {
     manager: &'a TranscriptionManager,
     generation: u64,
+    preview_id: Option<u64>,
     model_id: String,
     engine: Option<LoadedEngine>,
 }
 
 impl Drop for EngineLease<'_> {
     fn drop(&mut self) {
-        let mut slot = self.manager.lock_engine();
-        if self.generation == slot.generation {
-            if !thread::panicking() {
-                slot.engine = self.engine.take();
-            }
-            if slot.engine.is_none() {
-                slot.model_id = None;
-            }
-            slot.preview_in_flight = false;
-            self.manager.engine_ready.notify_all();
-        }
+        let engine = if thread::panicking() {
+            None
+        } else {
+            self.engine.take()
+        };
+        let stale = self
+            .manager
+            .lock_engine()
+            .check_in(self.generation, self.preview_id, engine);
+        self.manager.engine_ready.notify_all();
+        drop(stale);
     }
 }
 
@@ -428,36 +545,29 @@ impl TranscriptionManager {
         self.lock_engine().model_id.is_some()
     }
 
+    fn wait_for_engine(&self, checkout: Checkout) -> MutexGuard<'_, EngineSlot> {
+        self.engine_ready
+            .wait_while(self.lock_engine(), |slot| slot.must_wait(checkout))
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     fn lease_engine(&self, checkout: Checkout) -> Result<EngineLease<'_>> {
-        let mut slot = self
-            .engine_ready
-            .wait_while(self.lock_engine(), |slot| match checkout {
-                Checkout::Recording => slot.loading || slot.preview_in_flight,
-                Checkout::Immediate => slot.loading && !slot.is_busy(),
-                Checkout::Preview => false,
-            })
-            .unwrap_or_else(|e| e.into_inner());
-        if checkout != Checkout::Recording && slot.is_busy() {
-            anyhow::bail!("Transcription model is busy.");
-        }
-        if slot.loading {
-            anyhow::bail!("Transcription model is loading.");
-        }
-        let model_id = slot
-            .model_id
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("Model is not loaded for transcription."))?;
-        let engine = slot
-            .engine
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("Transcription model is busy."))?;
-        if checkout == Checkout::Recording {
-            slot.preview_handoff = false;
-        }
-        slot.preview_in_flight = checkout == Checkout::Preview;
+        self.check_out_engine(self.wait_for_engine(checkout), checkout)
+    }
+
+    fn check_out_engine(
+        &self,
+        mut slot: MutexGuard<'_, EngineSlot>,
+        checkout: Checkout,
+    ) -> Result<EngineLease<'_>> {
+        let (model_id, engine) = slot.check_out(checkout)?;
         Ok(EngineLease {
             manager: self,
             generation: slot.generation,
+            preview_id: match checkout {
+                Checkout::Preview(id) => Some(id),
+                _ => None,
+            },
             model_id,
             engine: Some(engine),
         })
@@ -467,7 +577,6 @@ impl TranscriptionManager {
         let mut slot = self.lock_engine();
         let engine = slot.engine.take();
         slot.model_id = None;
-        slot.preview_in_flight = false;
         slot.generation += 1;
         self.engine_ready.notify_all();
         drop(slot);
@@ -538,12 +647,11 @@ impl TranscriptionManager {
     pub fn maybe_unload_immediately(&self, context: &str) {
         let settings = get_settings(&self.app_handle);
         if settings.model_unload_timeout == ModelUnloadTimeout::Immediately
-            && self.router.route.lock().unwrap().is_none()
             && !self
                 .app_handle
                 .try_state::<Arc<AudioRecordingManager>>()
                 .is_some_and(|audio| audio.is_recording())
-            && self.is_model_loaded()
+            && self.lock_engine().may_unload_immediately()
         {
             info!("Immediately unloading model after {}", context);
             if let Err(e) = self.unload_model() {
@@ -917,17 +1025,11 @@ impl TranscriptionManager {
     }
 
     fn run_stream_worker(&self, rx: mpsc::Receiver<StreamCmd>, id: u64) {
-        if !self
-            .router
-            .route
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|route| route.id == id)
-        {
-            return;
-        }
-        let Ok(mut lease) = self.lease_engine(Checkout::Immediate) else {
+        drop(self.wait_for_engine(Checkout::Immediate));
+        let Some(mut lease) = self.router.dispatch(id, || {
+            self.check_out_engine(self.lock_engine(), Checkout::Immediate)
+                .ok()
+        }) else {
             return;
         };
         let model_id = &lease.model_id;
@@ -1005,6 +1107,10 @@ impl TranscriptionManager {
             // `Stream` borrows `session` mutably for its lifetime, so we can't
             // call `session.model()` once it exists.
             let backend = session.model().backend();
+
+            if !self.router.is_current(id) {
+                return;
+            }
 
             // StreamOptions::default() uses CommitPolicy::Auto and lets the
             // family pick its own streaming strategy (no family-specific ext).
@@ -1199,10 +1305,10 @@ impl TranscriptionManager {
             if cancel.is_cancelled() || !scheduler.is_due(Instant::now(), &window) {
                 continue;
             }
-            let Some(mut lease) = self
-                .router
-                .dispatch_preview(id, || self.lease_engine(Checkout::Preview).ok())
-            else {
+            let Some(mut lease) = self.router.dispatch(id, || {
+                self.check_out_engine(self.lock_engine(), Checkout::Preview(id))
+                    .ok()
+            }) else {
                 continue;
             };
             let (
@@ -1219,12 +1325,12 @@ impl TranscriptionManager {
                 model_supports_translate,
                 model_languages: &model_languages,
             };
-            if cancel.is_cancelled() {
-                break;
-            }
             self.touch_activity();
             let started = Instant::now();
             let engine = lease.engine.as_mut().unwrap();
+            if !self.router.is_current(id) {
+                break;
+            }
             if let LoadedEngine::TranscribeCpp(session) = engine {
                 if cancellable {
                     session.set_cancel_token(&cancel);
@@ -1359,13 +1465,12 @@ impl TranscriptionManager {
     /// Abandon any active stream without producing text (e.g. on cancel).
     pub fn cancel_stream(&self) {
         self.router.cancel();
-        self.lock_engine().preview_handoff = false;
+        self.lock_engine().end_handoff();
     }
 
     pub fn stop_live_preview(&self) -> Option<u64> {
-        self.router.stop_preview(|preview| {
-            let mut slot = self.lock_engine();
-            slot.preview_handoff = preview || slot.preview_in_flight;
+        self.router.stop_preview(|id| {
+            self.lock_engine().begin_handoff(id);
             self.engine_ready.notify_all();
         })
     }
@@ -1402,8 +1507,8 @@ impl TranscriptionManager {
         self.transcribe_inner(audio, Checkout::Immediate)
     }
 
-    pub fn transcribe_recording(&self, audio: Vec<f32>) -> Result<String> {
-        self.transcribe_inner(audio, Checkout::Recording)
+    pub fn transcribe_recording(&self, audio: Vec<f32>, preview_id: Option<u64>) -> Result<String> {
+        self.transcribe_inner(audio, Checkout::Recording(preview_id))
     }
 
     fn transcribe_inner(&self, audio: Vec<f32>, checkout: Checkout) -> Result<String> {
@@ -2454,12 +2559,13 @@ mod tests {
         let (id, worker) = router.open(Some(token.clone())).unwrap();
         router.feed(&[0.0]);
         assert!(matches!(worker.try_recv(), Ok(StreamCmd::Feed(_))));
+        assert_eq!(router.dispatch(id, || Some("checkout")), Some("checkout"));
         assert_eq!(
-            router.dispatch_preview(id, || Some("decode")),
-            Some("decode")
+            router.stop_preview(|released| assert_eq!(released, id)),
+            Some(id)
         );
-        assert_eq!(router.stop_preview(|preview| assert!(preview)), Some(id));
-        assert_eq!(router.dispatch_preview(id, || Some("late decode")), None);
+        assert_eq!(router.dispatch(id, || Some("late checkout")), None);
+        assert!(!router.is_current(id));
         assert!(token.is_cancelled());
         router.feed(&[1.0]);
         assert!(matches!(
@@ -2481,12 +2587,9 @@ mod tests {
         router.cancel();
         let (new_id, worker) = router.open(Some(CancelToken::new())).unwrap();
         assert!(old_token.is_cancelled());
+        assert_eq!(router.dispatch(old_id, || Some("stale decode")), None);
         assert_eq!(
-            router.dispatch_preview(old_id, || Some("stale decode")),
-            None
-        );
-        assert_eq!(
-            router.dispatch_preview(new_id, || Some("new decode")),
+            router.dispatch(new_id, || Some("new decode")),
             Some("new decode")
         );
         router.finish_feeds(old_id);
@@ -2497,6 +2600,80 @@ mod tests {
         assert!(route.accepts_text(new_id, false));
         assert!(!route.accepts_text(old_id, false));
         assert!(!route.accepts_text(old_id, true));
+    }
+
+    #[test]
+    fn a_cold_loaded_stream_starts_after_release_but_not_after_cancel() {
+        let router = StreamRouter::new();
+        let (id, _worker) = router.open(None).unwrap();
+        assert!(router.is_current(id));
+        assert!(router.take_stream().is_some());
+        assert!(router.is_current(id));
+
+        router.cancel();
+        let (new_id, _worker) = router.open(None).unwrap();
+        assert_eq!(router.dispatch(id, || Some("stale checkout")), None);
+        assert!(!router.is_current(id));
+        assert!(router.is_current(new_id));
+    }
+
+    fn loaded_slot() -> EngineSlot<()> {
+        EngineSlot {
+            model_id: Some("model".into()),
+            engine: Some(()),
+            ..EngineSlot::default()
+        }
+    }
+
+    #[test]
+    fn only_the_released_recording_waits_for_its_preview_and_keeps_the_model() {
+        let mut slot = loaded_slot();
+        slot.check_out(Checkout::Preview(1)).unwrap();
+        slot.begin_handoff(1);
+
+        assert!(slot.must_wait(Checkout::Recording(Some(1))));
+        for other in [
+            Checkout::Immediate,
+            Checkout::Recording(None),
+            Checkout::Recording(Some(2)),
+        ] {
+            assert!(!slot.must_wait(other));
+        }
+
+        assert!(slot.check_in(0, Some(1), Some(())).is_none());
+        assert!(!slot.must_wait(Checkout::Recording(Some(1))));
+        assert!(slot.check_out(Checkout::Immediate).is_err());
+        assert!(slot.check_out(Checkout::Recording(Some(2))).is_err());
+        assert!(!slot.may_unload_immediately());
+
+        slot.check_out(Checkout::Recording(Some(1))).unwrap();
+        slot.check_in(0, None, Some(()));
+        assert!(slot.may_unload_immediately());
+    }
+
+    #[test]
+    fn a_cancelled_recordings_preview_never_delays_the_next_one() {
+        let mut slot = loaded_slot();
+        slot.check_out(Checkout::Preview(1)).unwrap();
+        slot.end_handoff();
+        slot.begin_handoff(2);
+
+        assert!(!slot.must_wait(Checkout::Recording(Some(2))));
+        assert!(slot.check_out(Checkout::Recording(Some(2))).is_err());
+        assert!(slot.may_unload_immediately());
+        slot.check_in(0, Some(1), Some(()));
+        slot.check_out(Checkout::Recording(Some(2))).unwrap();
+    }
+
+    #[test]
+    fn a_release_between_previews_holds_the_model_until_cancelled() {
+        let mut slot = loaded_slot();
+        slot.begin_handoff(1);
+        assert!(slot.check_out(Checkout::Immediate).is_err());
+        assert!(!slot.may_unload_immediately());
+        slot.end_handoff();
+        assert!(slot.may_unload_immediately());
+        slot.check_out(Checkout::Immediate).unwrap();
     }
 
     #[test]

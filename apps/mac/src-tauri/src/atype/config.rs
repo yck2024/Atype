@@ -218,6 +218,22 @@ mod tests {
     }
 
     #[test]
+    fn reading_live_preview_tells_an_old_file_from_an_unreadable_one() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let read = || update_path(&path, |cfg| cfg.live_preview);
+
+        std::fs::write(&path, r#"{"zh_post_enabled":true}"#).unwrap();
+        assert_eq!(read(), Ok(true));
+        std::fs::write(
+            &path,
+            r#"{"live_preview":false,"command_timeout_ms":"slow"}"#,
+        )
+        .unwrap();
+        assert!(read().is_err());
+    }
+
+    #[test]
     fn home_is_expanded() {
         std::env::set_var("HOME", "/tmp/atype-home");
         assert_eq!(

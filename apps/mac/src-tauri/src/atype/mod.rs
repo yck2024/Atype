@@ -35,7 +35,9 @@ pub fn main_hotkey_polishes(app: &AppHandle) -> bool {
 
 /// Whether the live preview is turned on in `atype.json`.
 pub fn live_preview_enabled(app: &AppHandle) -> bool {
-    config::load(app).live_preview
+    config::update(app, |cfg| cfg.live_preview)
+        .inspect_err(|e| log::warn!("{e}"))
+        .unwrap_or(false)
 }
 
 /// Name fragments of models that cannot clean up text over a plain chat

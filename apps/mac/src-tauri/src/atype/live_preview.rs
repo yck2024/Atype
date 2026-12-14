@@ -154,13 +154,9 @@ fn separator(left: &str, right: &str) -> &'static str {
     let Some(start) = right.chars().next() else {
         return "";
     };
-    let closes_quote = matches!(end, '"' | '\'')
-        && left
-            .trim_end_matches(['"', '\''])
-            .chars()
-            .next_back()
-            .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '[' | '{'));
+    let closes_quote = matches!(end, '"' | '\'') && !leaves_quote_open(left, end);
     let opens_quote = matches!(start, '"' | '\'')
+        && !leaves_quote_open(left, start)
         && right
             .trim_start_matches(['"', '\''])
             .chars()
@@ -180,6 +176,24 @@ fn separator(left: &str, right: &str) -> &'static str {
     } else {
         ""
     }
+}
+
+fn leaves_quote_open(text: &str, quote: char) -> bool {
+    let mut open = false;
+    let mut previous: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == quote {
+            open = if open {
+                previous.is_some_and(char::is_alphanumeric)
+                    && chars.peek().is_some_and(|next| next.is_alphanumeric())
+            } else {
+                previous.is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | '{' | '—'))
+            };
+        }
+        previous = Some(c);
+    }
+    open
 }
 
 fn space_separated_word(c: char) -> bool {
@@ -361,6 +375,9 @@ mod tests {
             ("He said", "\"yes\"", " "),
             ("He said \"", "yes\"", ""),
             ("He said \"yes", "\" and left.", ""),
+            ("He said \"wait", "\"—then left.", ""),
+            ("He said 'don't", "'—then left.", ""),
+            ("the boys' room", "'yes'", " "),
             ("He said 'yes'", "and left.", " "),
             ("He said", "'yes'", " "),
             ("hello", ", world", ""),

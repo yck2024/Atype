@@ -18,7 +18,7 @@ use crate::settings::{get_settings, write_settings, AppSettings, LLMPrompt};
 use chrono::{DateTime, SecondsFormat, Utc};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
@@ -154,8 +154,25 @@ pub fn push(app: &AppHandle) {
     let Some(path) = file_path(app, &snapshot) else {
         return;
     };
+    // Write in place (not temp file + rename): iCloud Drive reliably picks up
+    // an in-place change, while a renamed-over file did not reach the iPhone.
+    publish(app, &snapshot, &path, |path, text| {
+        std::fs::write(path, text)
+    });
+}
+
+fn create_new(path: &Path, text: String) -> io::Result<()> {
+    std::fs::File::create_new(path)?.write_all(text.as_bytes())
+}
+
+fn publish(
+    app: &AppHandle,
+    snapshot: &AtypeConfig,
+    path: &Path,
+    write: impl FnOnce(&Path, String) -> io::Result<()>,
+) {
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    let mut shared = from_local(&get_settings(app), &snapshot);
+    let mut shared = from_local(&get_settings(app), snapshot);
     shared.updated_at = Some(now.clone());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -163,9 +180,7 @@ pub fn push(app: &AppHandle) {
     let Ok(text) = serde_json::to_string_pretty(&shared) else {
         return;
     };
-    // Write in place (not temp file + rename): iCloud Drive reliably picks up
-    // an in-place change, while a renamed-over file did not reach the iPhone.
-    if let Err(e) = std::fs::write(&path, text + "\n") {
+    if let Err(e) = write(path, text + "\n") {
         warn!("Atype shared: could not write {}: {}", path.display(), e);
         return;
     }
@@ -199,7 +214,7 @@ pub fn sync(app: &AppHandle) -> bool {
     ) {
         Ok(Pull::Applied(changed)) => changed,
         Ok(Pull::Missing) => {
-            push(app);
+            publish(app, &snapshot, &path, create_new);
             return false;
         }
         Ok(Pull::Unchanged) => return false,
@@ -315,6 +330,26 @@ mod tests {
         assert!(!saved.live_preview);
         assert_eq!(saved.profile, shared.profile);
         assert_eq!(saved.dictionary, shared.dictionary);
+    }
+
+    #[test]
+    fn a_shared_file_that_arrives_after_the_missing_check_is_kept() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let local = dir.path().join(config::FILE_NAME);
+        let remote = dir.path().join(FILE_NAME);
+        let pulled = pull(
+            &local,
+            &remote,
+            None,
+            read,
+            crate::settings::get_default_settings,
+            |_| {},
+        );
+        assert!(matches!(pulled, Ok(Pull::Missing)));
+
+        std::fs::write(&remote, "from the iPhone").unwrap();
+        assert!(create_new(&remote, "from this Mac".into()).is_err());
+        assert_eq!(std::fs::read_to_string(&remote).unwrap(), "from the iPhone");
     }
 
     #[test]
