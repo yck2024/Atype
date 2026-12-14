@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build Atype (release) and zip it for download. Does not touch /Applications.
 #   cd apps/mac && bun run app:package
-# Output: apps/mac/Atype-<version>-macos-arm64.zip (Apple silicon, ad-hoc signed, not notarized)
+# Output: apps/mac/Atype-<version>-macos-arm64.zip (Apple silicon; ad-hoc signed unless APPLE_SIGNING_IDENTITY is set; this script does not notarize)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

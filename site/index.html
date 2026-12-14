@@ -210,7 +210,7 @@
     <h2>五分鐘開始用</h2></div>
     <div class="steps">
       <div class="step"><div><h3>下載並拖進「應用程式」</h3><p>到 <a href="https://github.com/yck2024/Atype/releases/latest">Releases</a> 下載 <code>Atype-…-macos-arm64.zip</code>，解壓縮後把 Atype.app 拖進「應用程式」。</p></div></div>
-      <div class="step"><div><h3>第一次打開：按「仍要打開」</h3><p>Atype 沒有經過 Apple 公證，macOS 會先擋下來。到「系統設定 → 隱私權與安全性」，往下找到 Atype，按「仍要打開」。只需要一次。如果出現「已損毀」，在終端機執行：</p><pre><code>xattr -dr com.apple.quarantine /Applications/Atype.app</code></pre></div></div>
+      <div class="step"><div><h3>第一次打開：按「打開」</h3><p>下載的 App 已用開發者的 Developer ID 簽章並通過 Apple 公證；第一次打開時如果 macOS 提示這是從網路下載的 App，按「打開」就好。</p></div></div>
       <div class="step"><div><h3>給麥克風與輔助使用權限</h3><p>照 App 的指示授權。輔助使用是用來把字貼進其他 App。</p></div></div>
       <div class="step"><div><h3>下載語音模型（250 MB）</h3><p>首頁選 SenseVoice Small，下載一次就好。</p></div></div>
       <div class="step"><div><h3>（選用）設定 LLM</h3><p>可在「後處理」頁填入 <a href="https://aistudio.google.com/apikey">Gemini API key</a>，或選 CLI Proxy，連到已啟動並完成供應商登入的 CLIProxyAPI。不設定也能用主轉錄，只是沒有 AI 指令。</p></div></div>

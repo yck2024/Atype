@@ -10,7 +10,7 @@
 
 1. 到 [Releases](https://github.com/yck2024/Atype/releases/latest) 下載 `Atype-<版本>-macos-arm64.zip`，解壓縮，把 `Atype.app` 拖進「應用程式」。
 2. 打開 Atype。下載的 App 已用開發者的 Developer ID 簽章並通過 Apple 公證；第一次打開時如果 macOS 提示這是從網路下載的 App，按 **「打開」** 就好。
-3. 更新：下載新版本，覆蓋 `/Applications/Atype.app`，再照下面「輔助使用權限」重給一次。
+3. 更新：下載新版本，覆蓋 `/Applications/Atype.app`，輔助使用權限通常會保留（見下面「輔助使用權限」）。
 
 ### 方式二：自己從原始碼編
 
@@ -31,7 +31,9 @@ bun run app:install    # 編譯 release 版，裝到 /Applications/Atype.app 並
 
 Atype 要能把字貼進其他 App，需要「系統設定 → 隱私權與安全性 → 輔助使用」打開 Atype。麥克風權限會在第一次錄音時詢問。
 
-目前用 ad-hoc 簽章，**每次重新安裝或更新後**，清單裡的 Atype 會看起來是開的但其實失效。設定頁一直顯示「等待中」就是這個原因：在清單裡選 Atype 按「−」刪掉，按「＋」重新加入 `/Applications/Atype.app`，然後結束 Atype 再打開。還是不行就執行 `tccutil reset Accessibility com.atype.mac`，再打開 Atype 重新授權。
+下載的 App 用固定的 Developer ID 簽章，更新後授權通常會保留。如果 macOS 又要求授權，或設定頁一直顯示「等待中」：在清單裡選 Atype 按「−」刪掉，按「＋」重新加入 `/Applications/Atype.app`，然後結束 Atype 再打開。還是不行就執行 `tccutil reset Accessibility com.atype.mac`，再打開 Atype 重新授權。
+
+自己從原始碼編的版本預設是 ad-hoc 簽章，**每次重新安裝或更新後**清單裡的 Atype 會看起來是開的但其實失效，要照上面的方式刪掉重加。
 
 開發時用 `bun run tauri dev`。這時沒有 Atype.app，權限算在啟動它的終端機（例如 iTerm）身上，所以要給的是終端機的麥克風與輔助使用權限。開發版與安裝版共用同一份設定、模型與歷史。
 
