@@ -21,6 +21,7 @@ import { ModelSelect } from "../PostProcessingSettingsApi/ModelSelect";
 import { usePostProcessProviderState } from "../PostProcessingSettingsApi/usePostProcessProviderState";
 import { ShortcutInput } from "../ShortcutInput";
 import { PromptLibraryRow } from "../atype/PromptLibrary";
+import { StyleRotationRow } from "../atype/StyleRotation";
 import { useSettings } from "../../../hooks/useSettings";
 import { FunctionKeyHint } from "../atype/FunctionKeyHint";
 
@@ -446,6 +447,7 @@ PostProcessingSettingsPrompts.displayName = "PostProcessingSettingsPrompts";
 
 export const PostProcessingSettings: React.FC = () => {
   const { t } = useTranslation();
+  const { getSetting } = useSettings();
 
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
@@ -458,6 +460,17 @@ export const PostProcessingSettings: React.FC = () => {
           />
           <FunctionKeyHint shortcutId="transcribe_with_post_process" />
         </div>
+        {/* Atype: Shift+F2 steps the AI style (macOS only binding). */}
+        {getSetting("bindings")?.cycle_ai_style && (
+          <div>
+            <ShortcutInput
+              shortcutId="cycle_ai_style"
+              descriptionMode="tooltip"
+              grouped={true}
+            />
+            <FunctionKeyHint shortcutId="cycle_ai_style" />
+          </div>
+        )}
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.postProcessing.api.title")}>
@@ -467,6 +480,7 @@ export const PostProcessingSettings: React.FC = () => {
       <SettingsGroup title={t("settings.postProcessing.prompts.title")}>
         {/* Atype: pick here, edit in a dialog (PostProcessingSettingsPrompts unused). */}
         <PromptLibraryRow />
+        {getSetting("bindings")?.cycle_ai_style && <StyleRotationRow />}
       </SettingsGroup>
     </div>
   );

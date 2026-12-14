@@ -128,6 +128,81 @@ pub fn update_tauri_registration(
     rx.recv().map_err(|err| err.to_string())?
 }
 
+/// Whether the F1/F2 key of `binding` is physically down right now.
+#[cfg(target_os = "macos")]
+fn fkey_is_down(binding: &str) -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
+    }
+    // kCGEventSourceStateCombinedSessionState; kVK_F1 / kVK_F2.
+    const COMBINED_SESSION_STATE: i32 = 0;
+    let keycode = match binding.parse::<Hotkey>().ok().and_then(|h| h.key) {
+        Some(Key::F1) => 0x7A,
+        Some(Key::F2) => 0x78,
+        _ => return false,
+    };
+    unsafe { CGEventSourceKeyState(COMBINED_SESSION_STATE, keycode) }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fkey_is_down(_binding: &str) -> bool {
+    false
+}
+
+/// handy-keys ends a hotkey on any modifier event whose flags no longer
+/// match it. macOS puts the synthetic Fn flag only on the F-key's own events,
+/// so pressing and letting go of Shift (or any modifier) while F1/F2 is held
+/// looked like F1/F2 being released, and ended the recording early. This
+/// holds such a release back while the key is still physically down and
+/// delivers it once the key really comes up.
+#[derive(Default)]
+pub struct HeldFKeys {
+    /// `(binding id, hotkey string)` whose release is held back.
+    held: Vec<(String, String)>,
+}
+
+impl HeldFKeys {
+    /// Whether to deliver this event from the hotkey manager.
+    pub fn forward(&mut self, binding_id: &str, hotkey: &str, is_pressed: bool) -> bool {
+        self.forward_with(binding_id, hotkey, is_pressed, fkey_is_down)
+    }
+
+    /// Releases held back whose key has come up since; deliver them.
+    pub fn released(&mut self) -> Vec<(String, String)> {
+        self.released_with(fkey_is_down)
+    }
+
+    fn forward_with(
+        &mut self,
+        binding_id: &str,
+        hotkey: &str,
+        is_pressed: bool,
+        is_down: impl Fn(&str) -> bool,
+    ) -> bool {
+        let before = self.held.len();
+        self.held.retain(|(id, _)| id != binding_id);
+        let was_held = self.held.len() != before;
+        if is_pressed {
+            // The manager matched the still-held key again: same hold.
+            return !was_held;
+        }
+        if is_fkey_binding(hotkey) && is_down(hotkey) {
+            self.held.push((binding_id.to_string(), hotkey.to_string()));
+            return false;
+        }
+        true
+    }
+
+    fn released_with(&mut self, is_down: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        let (up, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|(_, hotkey)| !is_down(hotkey));
+        self.held = still;
+        up
+    }
+}
+
 pub fn fkey_conflict(settings: &AppSettings, id: &str, binding: &str) -> bool {
     let Ok(candidate) = parse(binding) else {
         return false;
@@ -167,6 +242,76 @@ mod tests {
             "transcribe_with_post_process",
             "f2"
         ));
+    }
+
+    #[test]
+    fn shift_f2_is_its_own_hotkey() {
+        // The tap must not match F2 for Shift+F2 or the other way round.
+        let f2 = for_tap("f2").unwrap();
+        let shift_f2 = for_tap("shift+f2").unwrap();
+        assert_ne!(f2, shift_f2);
+        assert_eq!(shift_f2, for_tap("fn+shift+f2").unwrap());
+        assert!(f2.modifiers.matches(Modifiers::FN));
+        assert!(!f2.modifiers.matches(Modifiers::FN | Modifiers::SHIFT_LEFT));
+        assert!(shift_f2
+            .modifiers
+            .matches(Modifiers::FN | Modifiers::SHIFT_LEFT));
+        assert!(!shift_f2.modifiers.matches(Modifiers::FN));
+        assert_eq!(canonical("fn+shift+f2"), "shift+f2");
+        assert_eq!(for_tauri("fn+shift+f2"), "shift+f2");
+        // Conflict checks keep them apart too.
+        let settings = crate::settings::get_default_settings();
+        assert_eq!(
+            settings.bindings["cycle_ai_style"].current_binding,
+            "shift+f2"
+        );
+        assert!(!fkey_conflict(&settings, "cycle_ai_style", "shift+f2"));
+        assert!(fkey_conflict(&settings, "cycle_ai_style", "f2"));
+        assert!(fkey_conflict(
+            &settings,
+            "transcribe_with_post_process",
+            "fn+shift+f2"
+        ));
+    }
+
+    #[test]
+    fn shift_while_f2_is_held_does_not_release_it() {
+        let mut held = HeldFKeys::default();
+        let down = |_: &str| true;
+        let up = |_: &str| false;
+        let id = "transcribe_with_post_process";
+        assert!(held.forward_with(id, "f2", true, down));
+        // Letting go of Shift: the manager reports a release, F2 is still down.
+        assert!(!held.forward_with(id, "f2", false, down));
+        assert!(held.released_with(down).is_empty());
+        // F2 comes up: the release is delivered once.
+        assert_eq!(
+            held.released_with(up),
+            vec![(id.to_string(), "f2".to_string())]
+        );
+        assert!(held.released_with(up).is_empty());
+    }
+
+    #[test]
+    fn a_matched_press_while_held_back_is_the_same_hold() {
+        let mut held = HeldFKeys::default();
+        let down = |_: &str| true;
+        let id = "transcribe";
+        assert!(!held.forward_with(id, "f1", false, down));
+        // Key repeat matches F1 again: swallow it, the real key-up follows.
+        assert!(!held.forward_with(id, "f1", true, down));
+        assert!(held.forward_with(id, "f1", false, |_: &str| false));
+        assert!(held.released_with(|_: &str| false).is_empty());
+    }
+
+    #[test]
+    fn other_releases_pass_through() {
+        let mut held = HeldFKeys::default();
+        let down = |_: &str| true;
+        assert!(held.forward_with("transcribe", "f1", false, |_: &str| false));
+        assert!(held.forward_with("cancel", "escape", false, down));
+        assert!(held.forward_with("transcribe", "option+space", false, down));
+        assert!(held.released_with(|_: &str| false).is_empty());
     }
 
     #[test]

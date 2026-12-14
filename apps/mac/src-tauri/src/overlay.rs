@@ -46,7 +46,9 @@ tauri_panel! {
 // Compact overlay (Minimal / transcribing / processing): the 40h pill animates
 // width from 172 (--ov-rest-w) to 216 (--ov-work-w) and expands from center, so
 // the window must fit the widest state plus a little slack.
-const OVERLAY_WIDTH: f64 = 256.0;
+// Atype: 300 (Handy: 256) so an F2 session's pill fits the AI style name and
+// the Shift+F2 badge fits 「AI 風格：正式信件／回信（2/2）」 (--ov-style-w).
+const OVERLAY_WIDTH: f64 = 300.0;
 // Atype: 20px taller than Handy's 50 so the compact pill has 10px of room above
 // and below for the AI border glow (see .ov-stage.ov-fade in the CSS).
 const OVERLAY_HEIGHT: f64 = 70.0;
@@ -620,6 +622,34 @@ pub fn show_recording_overlay(app_handle: &AppHandle) {
 /// Shows the larger streaming overlay that displays live transcription text
 pub fn show_streaming_overlay(app_handle: &AppHandle) {
     show_overlay_state(app_handle, "streaming");
+}
+
+/// How long the Shift+F2 style badge stays on screen.
+const STYLE_BADGE_MS: u64 = 1500;
+
+/// Atype: show the AI style badge after a Shift+F2 press, then hide it unless
+/// a session showed the overlay in the meantime. Never shown while a session
+/// is running (`atype::style::cycle` ignores those presses).
+pub fn show_style_badge(app_handle: &AppHandle, style: &crate::atype::style::StyleInfo) {
+    if settings::get_settings(app_handle).overlay_style == OverlayStyle::None {
+        return;
+    }
+    let handle = app_handle.clone();
+    let style = style.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        if let Some(overlay_window) = handle.get_webview_window("recording_overlay") {
+            let _ = overlay_window.emit("atype-style", &style);
+        }
+        show_overlay_state_on_main(&handle, "style");
+        let shown = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(STYLE_BADGE_MS));
+            if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) == shown {
+                hide_recording_overlay(&handle);
+            }
+        });
+    });
 }
 
 /// Shows the transcribing overlay window

@@ -9,6 +9,7 @@
 //! - `lib.rs` `collect_commands!` → [`commands`] (the 個人化 settings page)
 //! - `--polish TEXT` on the CLI → [`zh_post::polish`]
 //! - Keyboard backends → [`hotkey`] (macOS F1/F2 compatibility)
+//! - Shift+F2 AI style rotation → [`style`]
 
 pub mod brain;
 pub mod commands;
@@ -18,6 +19,7 @@ pub mod dictionary;
 pub mod hotkey;
 pub mod prompts;
 pub mod shared;
+pub mod style;
 pub mod zh_post;
 
 use crate::managers::model::ModelInfo;
@@ -77,6 +79,7 @@ pub fn prompt_for_call(
     command: bool,
 ) -> u64 {
     if command {
+        use_session_prompt(settings, session_prompt().as_deref());
         return cfg.command_timeout_ms.max(cfg.llm_timeout_ms);
     }
     if settings
@@ -89,14 +92,37 @@ pub fn prompt_for_call(
     cfg.llm_timeout_ms
 }
 
+/// Use the style the session started with, if that prompt still exists, so
+/// a style change (settings page, iPhone sync) while it records or processes
+/// does not change its output.
+fn use_session_prompt(settings: &mut crate::settings::AppSettings, session: Option<&str>) {
+    if let Some(id) = session.filter(|id| settings.post_process_prompts.iter().any(|p| p.id == *id))
+    {
+        settings.post_process_selected_prompt_id = Some(id.to_string());
+    }
+}
+
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 static COMMAND_UPGRADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SESSION_PROMPT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Start of a recording session: tell the overlay which mode it is in and
-/// forget any upgrade left from the previous session.
+fn session_prompt() -> Option<String> {
+    SESSION_PROMPT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Start of a recording session: tell the overlay which mode and AI style it
+/// is in, remember that style for the session, and forget any upgrade left
+/// from the previous session.
 pub fn begin_session(app: &AppHandle, command: bool) {
     COMMAND_UPGRADE.store(false, std::sync::atomic::Ordering::SeqCst);
+    let style = style::current(app);
+    *SESSION_PROMPT.lock().unwrap_or_else(|e| e.into_inner()) =
+        style.as_ref().map(|s| s.id.clone());
     use tauri::Emitter;
+    let _ = app.emit("atype-style", style);
     let _ = app.emit("atype-command-mode", command);
 }
 
@@ -235,6 +261,29 @@ mod tests {
         ));
         assert!(take_command_upgrade());
         assert!(!take_command_upgrade());
+    }
+
+    #[test]
+    fn a_session_keeps_the_style_it_started_with() {
+        let mut settings = crate::settings::get_default_settings();
+        prompts::add_missing(&mut settings.post_process_prompts);
+        settings.post_process_selected_prompt_id = Some(prompts::SMART_ID.into());
+        use_session_prompt(&mut settings, Some(prompts::EMAIL_ID));
+        assert_eq!(
+            settings.post_process_selected_prompt_id.as_deref(),
+            Some(prompts::EMAIL_ID)
+        );
+        // A prompt deleted mid-session falls back to the current selection.
+        use_session_prompt(&mut settings, Some("gone"));
+        assert_eq!(
+            settings.post_process_selected_prompt_id.as_deref(),
+            Some(prompts::EMAIL_ID)
+        );
+        use_session_prompt(&mut settings, None);
+        assert_eq!(
+            settings.post_process_selected_prompt_id.as_deref(),
+            Some(prompts::EMAIL_ID)
+        );
     }
 
     #[test]

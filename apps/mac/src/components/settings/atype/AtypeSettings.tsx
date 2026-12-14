@@ -36,6 +36,8 @@ const toConfig = (view: AtypeConfigView): AtypeConfig => ({
   profile: view.profile,
   command_timeout_ms: view.command_timeout_ms,
   shared_synced_at: null,
+  // Edited with setStyleRotation; the backend keeps the stored value.
+  style_rotation: [],
 });
 
 const errorText = (error: unknown) =>

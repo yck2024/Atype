@@ -325,6 +325,12 @@ fn initialize_core_logic(app_handle: &AppHandle) {
             "quit" => {
                 app.exit(0);
             }
+            id if id.starts_with(atype::style::MENU_PREFIX) => {
+                // Off the main thread: the tray refresh reads the model list.
+                let prompt_id = id[atype::style::MENU_PREFIX.len()..].to_string();
+                let app_clone = app.clone();
+                std::thread::spawn(move || atype::style::select(&app_clone, &prompt_id));
+            }
             id if id.starts_with("model_select:") => {
                 let model_id = id.strip_prefix("model_select:").unwrap().to_string();
                 let current_model = settings::get_settings(app).selected_model;
@@ -778,6 +784,8 @@ pub fn run(cli_args: CliArgs) {
             atype::commands::set_atype_config,
             atype::commands::get_atype_stats,
             atype::commands::open_brain_dir,
+            atype::commands::get_style_rotation,
+            atype::commands::set_style_rotation,
             atype::commands::atype_polish,
         ])
         .events(collect_events![

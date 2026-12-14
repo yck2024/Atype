@@ -930,6 +930,11 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
         "test".to_string(),
         Arc::new(TestAction) as Arc<dyn ShortcutAction>,
     );
+    // Atype: Shift+F2 steps the AI style rotation.
+    map.insert(
+        crate::atype::style::BINDING_ID.to_string(),
+        Arc::new(crate::atype::style::CycleStyleAction) as Arc<dyn ShortcutAction>,
+    );
     map
 });
 

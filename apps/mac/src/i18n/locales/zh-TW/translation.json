@@ -7,6 +7,7 @@
     "model": "模型",
     "quit": "結束",
     "cancel": "取消",
+    "aiStyle": "AI 風格：{name}",
     "secureInputWarning": "⚠ 快捷鍵被 Secure Input 阻擋"
   },
   "sidebar": {
@@ -182,6 +183,10 @@
           "transcribe_with_post_process": {
             "name": "AI 指令快捷鍵",
             "description": "按住說內容或大綱，AI 依「後處理」頁選的提示詞（預設萬用口令）寫成信件、訊息、會議記錄等格式。設成主熱鍵再加一個鍵（例如 ←）時，可以先按主熱鍵開始說，再補按那個鍵升級成 AI"
+          },
+          "cycle_ai_style": {
+            "name": "AI 風格切換鍵",
+            "description": "在「提示詞」的輪播清單裡切換 AI 指令快捷鍵用的風格。選好的風格會一直留著，直到再按一次；錄音中按下不會有反應。"
           }
         },
         "errors": {
@@ -306,6 +311,16 @@
         "use": "設為使用中",
         "cancel": "取消",
         "delete": "刪除"
+      },
+      "styleRotation": {
+        "title": "Shift+F2 輪播",
+        "description": "切換鍵依序輪流的風格（最多 {{max}} 個）。只影響這台 Mac，iPhone 保留自己的選擇。",
+        "add": "加入風格…",
+        "full": "最多 {{max}} 個",
+        "moveUp": "上移",
+        "moveDown": "下移",
+        "remove": "移除",
+        "saveFailed": "無法儲存輪播清單：{{error}}"
       }
     },
     "models": {
@@ -549,8 +564,8 @@
       "prompts": {
         "title": "提示詞",
         "selectedPrompt": {
-          "title": "AI 指令快捷鍵的提示詞",
-          "description": "AI 指令快捷鍵用這個提示詞；預設「萬用口令」會依你開頭說的口令（回信、條列、會議記錄…）決定格式。主熱鍵固定用「整理口語」。在提示詞文字中使用 ${output} 來引用轉錄結果"
+          "title": "目前的 AI 風格",
+          "description": "AI 指令快捷鍵現在用的提示詞。Shift+F2 會在下面的輪播清單裡切換；預設「萬用口令」會依你開頭說的口令（回信、條列、會議記錄…）決定格式。主熱鍵固定用「整理口語」。在提示詞文字中使用 ${output} 來引用轉錄結果"
         },
         "noPrompts": "沒有可用的提示詞",
         "selectPrompt": "選擇提示詞",
@@ -806,7 +821,9 @@
   "overlay": {
     "transcribing": "正在轉錄...",
     "processing": "AI 整理中…",
-    "composing": "AI 撰寫中…"
+    "composing": "AI 撰寫中…",
+    "style": "AI 風格：{{name}}",
+    "styleCount": "（{{position}}/{{total}}）"
   },
   "whatsNew": {
     "title": "Atype v{{version}} 新功能"
