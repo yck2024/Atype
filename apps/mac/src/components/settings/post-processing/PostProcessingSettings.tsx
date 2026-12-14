@@ -22,6 +22,7 @@ import { usePostProcessProviderState } from "../PostProcessingSettingsApi/usePos
 import { ShortcutInput } from "../ShortcutInput";
 import { PromptLibraryRow } from "../atype/PromptLibrary";
 import { useSettings } from "../../../hooks/useSettings";
+import { FunctionKeyHint } from "../atype/FunctionKeyHint";
 
 const PostProcessingSettingsApiComponent: React.FC = () => {
   const { t } = useTranslation();
@@ -449,11 +450,14 @@ export const PostProcessingSettings: React.FC = () => {
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
       <SettingsGroup title={t("settings.postProcessing.hotkey.title")}>
-        <ShortcutInput
-          shortcutId="transcribe_with_post_process"
-          descriptionMode="tooltip"
-          grouped={true}
-        />
+        <div>
+          <ShortcutInput
+            shortcutId="transcribe_with_post_process"
+            descriptionMode="tooltip"
+            grouped={true}
+          />
+          <FunctionKeyHint shortcutId="transcribe_with_post_process" />
+        </div>
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.postProcessing.api.title")}>

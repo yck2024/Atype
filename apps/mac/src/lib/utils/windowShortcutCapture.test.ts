@@ -115,12 +115,16 @@ for (const fnFlag of [false, true]) {
     });
     assert.deepEqual(capture.keyUp(ev("F1")), { type: "commit", hotkey });
   }
+  const capture = new WindowShortcutCapture();
+  const flags = { getModifierState: (k: string) => fnFlag && k === "Fn" };
+  capture.keyDown(ev("F2", {}, flags));
+  assert.deepEqual(capture.keyUp(ev("F2")), { type: "commit", hotkey: "f2" });
 }
 
 // fn combinations and unknown keys are refused rather than saved wrongly.
 {
   const capture = new WindowShortcutCapture();
-  for (const code of ["KeyA", "F2", "F5", "F24"]) {
+  for (const code of ["KeyA", "F3", "F5", "F24"]) {
     assert.equal(
       capture.keyDown(ev(code, {}, { getModifierState: (k) => k === "Fn" }))
         .type,

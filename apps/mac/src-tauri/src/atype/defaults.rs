@@ -13,7 +13,7 @@ use crate::settings::{
 use log::info;
 use tauri::AppHandle;
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// Version 1: LLM cleanup on, Traditional output, a useful history size,
 /// no upstream "what's new" notes.
@@ -75,24 +75,38 @@ pub fn apply_v5(s: &mut AppSettings) {
 
 pub const OLD_TRANSCRIBE_DEFAULT: &str = "option+space";
 
+/// Version 6: F1 for plain dictation on macOS.
 fn apply_v6(s: &mut AppSettings) -> bool {
+    move_mac_default(s, "transcribe", OLD_TRANSCRIBE_DEFAULT)
+}
+
+pub const OLD_POST_PROCESS_DEFAULT: &str = "option+shift+space";
+
+/// Version 7: F2 for dictation with AI post-processing on macOS.
+fn apply_v7(s: &mut AppSettings) -> bool {
+    move_mac_default(s, "transcribe_with_post_process", OLD_POST_PROCESS_DEFAULT)
+}
+
+/// Point Reset at the new built-in default and move a binding still on the old
+/// one, unless another Atype shortcut already uses the new key.
+fn move_mac_default(s: &mut AppSettings, id: &str, old_default: &str) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
-    let new_default = crate::settings::get_default_settings().bindings["transcribe"]
+    let new_default = crate::settings::get_default_settings().bindings[id]
         .default_binding
         .clone();
-    let taken = super::hotkey::f1_conflict(s, "transcribe", &new_default);
-    let Some(transcribe) = s.bindings.get_mut("transcribe") else {
+    let taken = super::hotkey::fkey_conflict(s, id, &new_default);
+    let Some(binding) = s.bindings.get_mut(id) else {
         return false;
     };
-    if transcribe.default_binding == new_default {
+    if binding.default_binding == new_default {
         return false;
     }
-    if !taken && transcribe.current_binding == OLD_TRANSCRIBE_DEFAULT {
-        transcribe.current_binding = new_default.clone();
+    if !taken && binding.current_binding == old_default {
+        binding.current_binding = new_default.clone();
     }
-    transcribe.default_binding = new_default;
+    binding.default_binding = new_default;
     true
 }
 
@@ -104,8 +118,8 @@ pub fn setup_done(s: &AppSettings) -> bool {
 pub fn apply_once(app: &AppHandle) {
     let mut cfg = config::load(app);
     let mut settings = get_settings(app);
-    let (applied, migrated_f1) = apply_pending(&mut settings, cfg.defaults_version);
-    if migrated_f1 || applied != cfg.defaults_version {
+    let (applied, moved_shortcut) = apply_pending(&mut settings, cfg.defaults_version);
+    if moved_shortcut || applied != cfg.defaults_version {
         write_settings(app, settings);
     }
     if applied != cfg.defaults_version {
@@ -116,9 +130,10 @@ pub fn apply_once(app: &AppHandle) {
 }
 
 fn apply_pending(settings: &mut AppSettings, mut applied: u32) -> (u32, bool) {
-    // The stored default marks the migration independently of the version:
-    // waiting for model selection can hold the version below v6.
-    let migrated_f1 = apply_v6(settings);
+    // The stored default marks each shortcut migration independently of the
+    // version: waiting for model selection can hold the version below v6.
+    // Non-short-circuit `|`: both must run.
+    let moved_shortcut = apply_v6(settings) | apply_v7(settings);
     if applied < 1 {
         apply_v1(settings);
         applied = 1;
@@ -139,10 +154,10 @@ fn apply_pending(settings: &mut AppSettings, mut applied: u32) -> (u32, bool) {
         apply_v5(settings);
         applied = 5;
     }
-    if applied == 5 {
+    if applied == 5 || applied == 6 {
         applied = VERSION;
     }
-    (applied, migrated_f1)
+    (applied, moved_shortcut)
 }
 
 #[cfg(test)]
@@ -222,6 +237,65 @@ mod tests {
                 defaults.bindings[id].current_binding
             );
         }
+    }
+
+    fn set_post_process(s: &mut AppSettings, current: &str, default: &str) {
+        let b = s.bindings.get_mut("transcribe_with_post_process").unwrap();
+        b.current_binding = current.into();
+        b.default_binding = default.into();
+    }
+
+    fn post_process(s: &AppSettings) -> (&str, &str) {
+        let b = &s.bindings["transcribe_with_post_process"];
+        (&b.current_binding, &b.default_binding)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn v7_moves_the_old_default_to_f2_once() {
+        let mut s = crate::settings::get_default_settings();
+        set_post_process(&mut s, OLD_POST_PROCESS_DEFAULT, OLD_POST_PROCESS_DEFAULT);
+        assert_eq!(apply_pending(&mut s, 6), (VERSION, true));
+        assert_eq!(post_process(&s), ("f2", "f2"));
+        assert_eq!(s.bindings["transcribe"].current_binding, "f1");
+
+        // Choosing the old key again afterwards sticks.
+        set_post_process(&mut s, OLD_POST_PROCESS_DEFAULT, "f2");
+        assert_eq!(apply_pending(&mut s, VERSION), (VERSION, false));
+        assert_eq!(post_process(&s), (OLD_POST_PROCESS_DEFAULT, "f2"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn v7_keeps_a_binding_the_user_picked() {
+        let mut s = crate::settings::get_default_settings();
+        set_post_process(&mut s, "option_right+left", OLD_POST_PROCESS_DEFAULT);
+        apply_v7(&mut s);
+        assert_eq!(post_process(&s), ("option_right+left", "f2"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn v7_leaves_the_hotkey_alone_when_f2_is_taken() {
+        for taken in ["f2", "fn+f2"] {
+            let mut s = crate::settings::get_default_settings();
+            set_post_process(&mut s, OLD_POST_PROCESS_DEFAULT, OLD_POST_PROCESS_DEFAULT);
+            set_transcribe(&mut s, taken, "f1");
+            apply_v7(&mut s);
+            assert_eq!(post_process(&s), (OLD_POST_PROCESS_DEFAULT, "f2"));
+            assert_eq!(s.bindings["transcribe"].current_binding, taken);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn both_shortcuts_migrate_together_from_0_3_0() {
+        let mut s = crate::settings::get_default_settings();
+        set_transcribe(&mut s, OLD_TRANSCRIBE_DEFAULT, OLD_TRANSCRIBE_DEFAULT);
+        set_post_process(&mut s, OLD_POST_PROCESS_DEFAULT, OLD_POST_PROCESS_DEFAULT);
+        assert!(apply_pending(&mut s, 5).1);
+        assert_eq!(s.bindings["transcribe"].current_binding, "f1");
+        assert_eq!(post_process(&s), ("f2", "f2"));
     }
 
     #[cfg(target_os = "macos")]

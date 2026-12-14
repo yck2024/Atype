@@ -18,15 +18,12 @@ export const GeneralSettings: React.FC = () => {
   const { t } = useTranslation();
   const { audioFeedbackEnabled, getSetting } = useSettings();
   const osType = type();
-  const showFunctionKeyHint =
-    osType === "macos" &&
-    getSetting("bindings")?.transcribe?.current_binding === "f1";
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
       <SettingsGroup title={t("settings.general.title")}>
         <div>
           <ShortcutInput shortcutId="transcribe" grouped={true} />
-          {showFunctionKeyHint && <FunctionKeyHint />}
+          <FunctionKeyHint shortcutId="transcribe" />
         </div>
         <ShortcutActivationSetting descriptionMode="tooltip" grouped={true} />
         {/* Cancel shortcut remains hidden on Linux because of dynamic shortcut instability. */}
