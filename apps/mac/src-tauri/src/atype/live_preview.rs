@@ -59,9 +59,26 @@ impl Scheduler {
             && self.next_at.is_none_or(|at| now >= at)
     }
 
+    pub fn complete_decode(
+        &mut self,
+        window: &mut Window,
+        started: Instant,
+        elapsed: Duration,
+        cancellable: bool,
+        text: impl FnOnce() -> Option<String>,
+    ) -> Option<(String, String)> {
+        self.record(started, elapsed, cancellable);
+        if self.gave_up {
+            return None;
+        }
+        let text = text();
+        window.apply(text.as_deref());
+        text.map(|_| window.text())
+    }
+
     /// Record a finished decode. Returns `true` when this decode made the
     /// scheduler give up.
-    pub fn record(&mut self, started: Instant, elapsed: Duration, cancellable: bool) -> bool {
+    fn record(&mut self, started: Instant, elapsed: Duration, cancellable: bool) -> bool {
         let slow_limit = if cancellable { TICK } else { TICK / 2 };
         if elapsed > slow_limit {
             self.strikes += 1;
@@ -126,7 +143,7 @@ impl Window {
     }
 }
 
-pub fn separator(left: &str, right: &str) -> &'static str {
+fn separator(left: &str, right: &str) -> &'static str {
     let Some(end) = left
         .graphemes(true)
         .next_back()
@@ -137,9 +154,27 @@ pub fn separator(left: &str, right: &str) -> &'static str {
     let Some(start) = right.chars().next() else {
         return "";
     };
-    if (space_separated_word(end)
+    let closes_quote = matches!(end, '"' | '\'')
+        && left
+            .trim_end_matches(['"', '\''])
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '[' | '{'));
+    let opens_quote = matches!(start, '"' | '\'')
+        && right
+            .trim_start_matches(['"', '\''])
+            .chars()
+            .next()
+            .is_some_and(|c| {
+                !c.is_whitespace()
+                    && !matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']' | '}')
+            });
+    if (closes_quote
+        || space_separated_word(end)
         || matches!(end, '.' | ',' | '!' | '?' | ';' | ':' | ')' | '»' | '”'))
-        && (space_separated_word(start) || matches!(start, '(' | '¿' | '¡' | '«' | '“'))
+        && (opens_quote
+            || space_separated_word(start)
+            || matches!(start, '(' | '¿' | '¡' | '«' | '“'))
     {
         " "
     } else {
@@ -224,6 +259,28 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_third_slow_decode_does_not_replace_the_visible_snapshot() {
+        let mut s = Scheduler::default();
+        let mut w = Window::default();
+        let start = Instant::now();
+        let slow = Duration::from_millis(550);
+        let mut shown = (String::new(), String::new());
+        for (i, text) in ["hello", "hello there", " "].into_iter().enumerate() {
+            w.push(&secs(1.0));
+            if let Some(snapshot) =
+                s.complete_decode(&mut w, start + TICK * (i as u32 * 2), slow, false, || {
+                    Some(text.into())
+                })
+            {
+                shown = snapshot;
+            }
+        }
+        assert!(s.gave_up());
+        assert_eq!(shown, ("".into(), "hello there".into()));
+        assert_eq!(w.text(), shown);
+    }
+
+    #[test]
     fn a_fast_decode_resets_the_strikes() {
         let mut s = Scheduler::default();
         let t0 = Instant::now();
@@ -300,6 +357,12 @@ mod tests {
             ("開會", "Costco", ""),
             ("Costco", "開會", ""),
             ("hello.", "World", " "),
+            ("He said \"yes\"", "and left.", " "),
+            ("He said", "\"yes\"", " "),
+            ("He said \"", "yes\"", ""),
+            ("He said \"yes", "\" and left.", ""),
+            ("He said 'yes'", "and left.", " "),
+            ("He said", "'yes'", " "),
             ("hello", ", world", ""),
         ] {
             let mut w = Window::default();

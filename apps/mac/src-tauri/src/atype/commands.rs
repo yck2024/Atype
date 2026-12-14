@@ -102,7 +102,7 @@ pub fn set_atype_config(app: AppHandle, config: AtypeConfig) -> Result<AtypeConf
         let brain_moved = cfg.brain_dir != stored.brain_dir;
         *stored = cfg;
         (dictionary_changed, brain_moved)
-    });
+    })?;
     if brain_moved {
         // A different folder may already hold a newer shared file.
         super::shared::sync(&app);
@@ -141,7 +141,7 @@ pub fn get_style_rotation(app: AppHandle) -> Result<StyleRotationView, String> {
 pub fn set_style_rotation(app: AppHandle, ids: Vec<String>) -> Result<StyleRotationView, String> {
     let prompts = crate::settings::get_settings(&app).post_process_prompts;
     let rotation = super::style::sanitize(&ids, &prompts)?;
-    config::update(&app, |cfg| cfg.style_rotation = rotation);
+    config::update(&app, |cfg| cfg.style_rotation = rotation)?;
     super::style::rotation_saved(&app);
     Ok(rotation_view(&app))
 }
@@ -156,8 +156,8 @@ pub fn get_live_preview(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn set_live_preview(app: AppHandle, enabled: bool) -> Result<bool, String> {
-    config::update(&app, |cfg| cfg.live_preview = enabled);
-    Ok(config::load(&app).live_preview)
+    config::update(&app, |cfg| cfg.live_preview = enabled)?;
+    Ok(enabled)
 }
 
 /// Open the second-brain folder in Finder, creating it first if needed.

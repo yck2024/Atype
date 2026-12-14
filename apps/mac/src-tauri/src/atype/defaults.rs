@@ -130,17 +130,24 @@ pub fn setup_done(s: &AppSettings) -> bool {
 }
 
 pub fn apply_once(app: &AppHandle) {
-    config::update(app, |cfg| {
+    let result = config::update(app, |cfg| {
         let mut settings = get_settings(app);
         let (applied, moved_shortcut) = apply_pending(&mut settings, cfg.defaults_version);
-        if moved_shortcut || applied != cfg.defaults_version {
-            write_settings(app, settings);
-        }
-        if applied != cfg.defaults_version {
-            cfg.defaults_version = applied;
-            info!("Atype: applied one-time defaults up to v{}", applied);
-        }
+        let advanced = applied != cfg.defaults_version;
+        cfg.defaults_version = applied;
+        (advanced || moved_shortcut, advanced, applied, settings)
     });
+    match result {
+        Ok((changed, advanced, applied, settings)) => {
+            if changed {
+                write_settings(app, settings);
+            }
+            if advanced {
+                info!("Atype: applied one-time defaults up to v{}", applied);
+            }
+        }
+        Err(e) => log::warn!("{e}"),
+    }
 }
 
 fn apply_pending(settings: &mut AppSettings, mut applied: u32) -> (u32, bool) {

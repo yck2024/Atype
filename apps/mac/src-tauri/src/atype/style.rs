@@ -165,10 +165,11 @@ fn set_current(app: &AppHandle, id: &str) -> bool {
         return false;
     }
     if settings.post_process_selected_prompt_id.as_deref() != Some(id) {
-        config::update(app, |cfg| {
-            select_on_this_mac(&mut settings, cfg, id);
-            write_settings(app, settings);
-        });
+        if let Err(e) = config::update(app, |cfg| select_on_this_mac(&mut settings, cfg, id)) {
+            warn!("{e}");
+            return false;
+        }
+        write_settings(app, settings);
     }
     changed(app);
     true

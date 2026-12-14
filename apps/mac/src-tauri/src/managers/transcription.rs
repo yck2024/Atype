@@ -168,13 +168,27 @@ impl StreamRouter {
         Some((id, rx))
     }
 
-    fn stop_preview(&self) -> Option<u64> {
+    fn stop_preview(&self, begin_handoff: impl FnOnce(bool)) -> Option<u64> {
         let mut route = self.route.lock().unwrap();
-        let route = route.as_mut()?;
+        let preview = route.as_mut().filter(|route| route.preview.is_some());
+        begin_handoff(preview.is_some());
+        let route = preview?;
         route.preview.as_ref()?.cancel();
         route.tx.take();
         self.open.store(false, Ordering::Relaxed);
         Some(route.id)
+    }
+
+    fn dispatch_preview<T>(&self, id: u64, dispatch: impl FnOnce() -> Option<T>) -> Option<T> {
+        let route = self.route.lock().unwrap();
+        route.as_ref().filter(|route| {
+            route.id == id
+                && route
+                    .preview
+                    .as_ref()
+                    .is_some_and(|token| !token.is_cancelled())
+        })?;
+        dispatch()
     }
 
     fn take_stream(&self) -> Option<mpsc::Sender<StreamCmd>> {
@@ -239,26 +253,16 @@ enum LoadedEngine {
     Cohere(CohereModel),
 }
 
-/// RAII guard that clears the `is_loading` flag and notifies waiters on drop.
-/// Ensures the loading flag is always reset, even on early returns or panics.
 pub struct LoadingGuard {
-    is_loading: Arc<Mutex<bool>>,
-    loading_condvar: Arc<Condvar>,
+    engine: Arc<Mutex<EngineSlot>>,
+    engine_ready: Arc<Condvar>,
 }
 
 impl Drop for LoadingGuard {
     fn drop(&mut self) {
-        // Recover from a poisoned mutex instead of panicking —
-        // a panic inside Drop calls abort().
-        let mut is_loading = match self.is_loading.lock() {
-            Ok(g) => g,
-            Err(e) => {
-                warn!("Recovered poisoned is_loading mutex during LoadingGuard drop — a panic occurred earlier this session");
-                e.into_inner()
-            }
-        };
-        *is_loading = false;
-        self.loading_condvar.notify_all();
+        let mut slot = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+        slot.loading = false;
+        self.engine_ready.notify_all();
     }
 }
 
@@ -267,7 +271,22 @@ struct EngineSlot {
     model_id: Option<String>,
     engine: Option<LoadedEngine>,
     generation: u64,
-    waiters: usize,
+    loading: bool,
+    preview_in_flight: bool,
+    preview_handoff: bool,
+}
+
+impl EngineSlot {
+    fn is_busy(&self) -> bool {
+        self.preview_handoff || (self.model_id.is_some() && self.engine.is_none())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checkout {
+    Preview,
+    Immediate,
+    Recording,
 }
 
 struct EngineLease<'a> {
@@ -287,6 +306,7 @@ impl Drop for EngineLease<'_> {
             if slot.engine.is_none() {
                 slot.model_id = None;
             }
+            slot.preview_in_flight = false;
             self.manager.engine_ready.notify_all();
         }
     }
@@ -301,8 +321,6 @@ pub struct TranscriptionManager {
     last_activity: Arc<AtomicU64>,
     shutdown_signal: Arc<AtomicBool>,
     watcher_handle: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
-    is_loading: Arc<Mutex<bool>>,
-    loading_condvar: Arc<Condvar>,
     reload_model_on_next_use: Arc<AtomicBool>,
     /// Routes real-time audio frames to the active streaming worker; see
     /// [`StreamRouter`]. Shared with the audio recorder so per-frame feeds skip
@@ -320,8 +338,6 @@ impl TranscriptionManager {
             last_activity: Arc::new(AtomicU64::new(Self::now_ms())),
             shutdown_signal: Arc::new(AtomicBool::new(false)),
             watcher_handle: Arc::new(Mutex::new(None)),
-            is_loading: Arc::new(Mutex::new(false)),
-            loading_condvar: Arc::new(Condvar::new()),
             reload_model_on_next_use: Arc::new(AtomicBool::new(false)),
             router: Arc::new(StreamRouter::new()),
         };
@@ -412,32 +428,34 @@ impl TranscriptionManager {
         self.lock_engine().model_id.is_some()
     }
 
-    fn wait_for_model_load(&self) {
-        let is_loading = self.is_loading.lock().unwrap();
-        drop(
-            self.loading_condvar
-                .wait_while(is_loading, |loading| *loading)
-                .unwrap(),
-        );
-    }
-
-    fn lease_engine(&self, wait: bool) -> Option<EngineLease<'_>> {
-        let mut slot = self.lock_engine();
-        if wait {
-            slot.waiters += 1;
-            slot = self
-                .engine_ready
-                .wait_while(slot, |slot| {
-                    slot.model_id.is_some() && slot.engine.is_none()
-                })
-                .unwrap_or_else(|e| e.into_inner());
-            slot.waiters -= 1;
-        } else if slot.waiters != 0 {
-            return None;
+    fn lease_engine(&self, checkout: Checkout) -> Result<EngineLease<'_>> {
+        let mut slot = self
+            .engine_ready
+            .wait_while(self.lock_engine(), |slot| match checkout {
+                Checkout::Recording => slot.loading || slot.preview_in_flight,
+                Checkout::Immediate => slot.loading && !slot.is_busy(),
+                Checkout::Preview => false,
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        if checkout != Checkout::Recording && slot.is_busy() {
+            anyhow::bail!("Transcription model is busy.");
         }
-        let model_id = slot.model_id.clone()?;
-        let engine = slot.engine.take()?;
-        Some(EngineLease {
+        if slot.loading {
+            anyhow::bail!("Transcription model is loading.");
+        }
+        let model_id = slot
+            .model_id
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Model is not loaded for transcription."))?;
+        let engine = slot
+            .engine
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("Transcription model is busy."))?;
+        if checkout == Checkout::Recording {
+            slot.preview_handoff = false;
+        }
+        slot.preview_in_flight = checkout == Checkout::Preview;
+        Ok(EngineLease {
             manager: self,
             generation: slot.generation,
             model_id,
@@ -447,10 +465,13 @@ impl TranscriptionManager {
 
     fn clear_engine(&self) {
         let mut slot = self.lock_engine();
-        slot.engine = None;
+        let engine = slot.engine.take();
         slot.model_id = None;
+        slot.preview_in_flight = false;
         slot.generation += 1;
         self.engine_ready.notify_all();
+        drop(slot);
+        drop(engine);
     }
 
     /// Accelerator changes should not disturb the current transcription. Mark
@@ -465,14 +486,14 @@ impl TranscriptionManager {
     /// clear the flag and wake waiters. Returns `None` if a load is already in
     /// progress.
     pub fn try_start_loading(&self) -> Option<LoadingGuard> {
-        let mut is_loading = self.is_loading.lock().unwrap();
-        if *is_loading {
+        let mut slot = self.lock_engine();
+        if slot.loading {
             return None;
         }
-        *is_loading = true;
+        slot.loading = true;
         Some(LoadingGuard {
-            is_loading: self.is_loading.clone(),
-            loading_condvar: self.loading_condvar.clone(),
+            engine: self.engine.clone(),
+            engine_ready: self.engine_ready.clone(),
         })
     }
 
@@ -532,7 +553,7 @@ impl TranscriptionManager {
     }
 
     pub fn load_model(&self, model_id: &str) -> Result<()> {
-        self.load_model_with_device(model_id, None)
+        self.load_model_inner(model_id, None)
     }
 
     /// Like [`load_model`](Self::load_model), but lets a caller hard-select the
@@ -545,6 +566,13 @@ impl TranscriptionManager {
         model_id: &str,
         device_index: Option<usize>,
     ) -> Result<()> {
+        let _loading = self
+            .try_start_loading()
+            .ok_or_else(|| anyhow::anyhow!("Model load already in progress"))?;
+        self.load_model_inner(model_id, device_index)
+    }
+
+    fn load_model_inner(&self, model_id: &str, device_index: Option<usize>) -> Result<()> {
         apply_accelerator_settings(&self.app_handle);
 
         let load_start = std::time::Instant::now();
@@ -796,31 +824,22 @@ impl TranscriptionManager {
 
     /// Kicks off the model loading in a background thread if it's not already loaded
     pub fn initiate_model_load(&self) {
-        let mut is_loading = self.is_loading.lock().unwrap();
-        if *is_loading {
+        if !self.reload_model_on_next_use.load(Ordering::Acquire) && self.is_model_loaded() {
             return;
         }
-
-        let reload_pending = self.reload_model_on_next_use.load(Ordering::Acquire);
-        if !reload_pending && self.is_model_loaded() {
+        let Some(loading) = self.try_start_loading() else {
+            return;
+        };
+        if !self.reload_model_on_next_use.swap(false, Ordering::AcqRel) && self.is_model_loaded() {
             return;
         }
-
-        *is_loading = true;
         let self_clone = self.clone();
         thread::spawn(move || {
-            if reload_pending {
-                self_clone
-                    .reload_model_on_next_use
-                    .store(false, Ordering::Release);
-            }
+            let _loading = loading;
             let settings = get_settings(&self_clone.app_handle);
             if let Err(e) = self_clone.load_model(&settings.selected_model) {
                 error!("Failed to load model: {}", e);
             }
-            let mut is_loading = self_clone.is_loading.lock().unwrap();
-            *is_loading = false;
-            self_clone.loading_condvar.notify_all();
         });
     }
 
@@ -888,7 +907,6 @@ impl TranscriptionManager {
         };
         let manager = self.clone();
         thread::spawn(move || {
-            manager.wait_for_model_load();
             if let Some(cancel) = cancel {
                 manager.run_live_preview(rx, id, cancel);
             } else {
@@ -909,7 +927,7 @@ impl TranscriptionManager {
         {
             return;
         }
-        let Some(mut lease) = self.lease_engine(false) else {
+        let Ok(mut lease) = self.lease_engine(Checkout::Immediate) else {
             return;
         };
         let model_id = &lease.model_id;
@@ -1041,11 +1059,14 @@ impl TranscriptionManager {
                                 if update.committed_changed || update.tentative_changed {
                                     let text = stream.text();
                                     perf.record_emit();
-                                    let (committed, tentative) = preview_script.convert(
+                                    let (mut committed, tentative) = preview_script.convert(
                                         &text.committed,
                                         &text.tentative,
                                         &languages,
                                     );
+                                    if !committed.is_empty() {
+                                        committed.push(' ');
+                                    }
                                     self.emit_stream_text(id, false, committed, tentative);
                                 }
                                 perf.maybe_log();
@@ -1178,7 +1199,10 @@ impl TranscriptionManager {
             if cancel.is_cancelled() || !scheduler.is_due(Instant::now(), &window) {
                 continue;
             }
-            let Some(mut lease) = self.lease_engine(false) else {
+            let Some(mut lease) = self
+                .router
+                .dispatch_preview(id, || self.lease_engine(Checkout::Preview).ok())
+            else {
                 continue;
             };
             let (
@@ -1231,22 +1255,22 @@ impl TranscriptionManager {
                 break;
             }
 
-            match result {
-                Ok(run) => {
-                    window.apply(Some(&run.preview_text(&settings, &model_languages)));
-                    let text = window.text();
-                    if text != shown {
-                        self.emit_stream_text(id, false, text.0.clone(), text.1.clone());
-                        shown = text;
+            let snapshot =
+                scheduler.complete_decode(&mut window, started, elapsed, cancellable, || {
+                    match result {
+                        Ok(run) => Some(run.preview_text(&settings, &model_languages)),
+                        Err(e) => {
+                            debug!("Live preview decode failed: {}", e);
+                            None
+                        }
                     }
-                }
-                Err(e) => {
-                    window.apply(None);
-                    debug!("Live preview decode failed: {}", e);
-                }
+                });
+            if let Some(text) = snapshot.filter(|text| *text != shown) {
+                self.emit_stream_text(id, false, text.0.clone(), text.1.clone());
+                shown = text;
             }
 
-            if scheduler.record(started, elapsed, cancellable) {
+            if scheduler.gave_up() {
                 info!(
                     "Live preview stopped: decodes too slow on this machine (last {:?})",
                     elapsed
@@ -1335,10 +1359,15 @@ impl TranscriptionManager {
     /// Abandon any active stream without producing text (e.g. on cancel).
     pub fn cancel_stream(&self) {
         self.router.cancel();
+        self.lock_engine().preview_handoff = false;
     }
 
     pub fn stop_live_preview(&self) -> Option<u64> {
-        self.router.stop_preview()
+        self.router.stop_preview(|preview| {
+            let mut slot = self.lock_engine();
+            slot.preview_handoff = preview || slot.preview_in_flight;
+            self.engine_ready.notify_all();
+        })
     }
 
     /// Emit a working-phase event to the streaming overlay (spinner + label).
@@ -1370,6 +1399,14 @@ impl TranscriptionManager {
     }
 
     pub fn transcribe(&self, audio: Vec<f32>) -> Result<String> {
+        self.transcribe_inner(audio, Checkout::Immediate)
+    }
+
+    pub fn transcribe_recording(&self, audio: Vec<f32>) -> Result<String> {
+        self.transcribe_inner(audio, Checkout::Recording)
+    }
+
+    fn transcribe_inner(&self, audio: Vec<f32>, checkout: Checkout) -> Result<String> {
         #[cfg(debug_assertions)]
         if std::env::var("HANDY_FORCE_TRANSCRIPTION_FAILURE").is_ok() {
             return Err(anyhow::anyhow!(
@@ -1391,10 +1428,7 @@ impl TranscriptionManager {
             return Ok(String::new());
         }
 
-        self.wait_for_model_load();
-        let mut lease = self
-            .lease_engine(true)
-            .ok_or_else(|| anyhow::anyhow!("Model is not loaded for transcription."))?;
+        let mut lease = self.lease_engine(checkout)?;
         let settings = get_settings(&self.app_handle);
 
         // Validate selected language against the model's supported languages.
@@ -1417,12 +1451,6 @@ impl TranscriptionManager {
             );
         }
 
-        // Whether the loaded transcribe-cpp model advertises
-        // Feature::InitialPrompt. Informational (logged below); the whisper
-        // run extension and the fuzzy-correction skip are gated on
-        // `model_is_whisper` instead, since non-whisper archs can advertise
-        // the feature while rejecting the whisper-kind extension.
-        let mut model_takes_initial_prompt = false;
         // Whether the loaded model is actually whisper-family (arch string).
         // Non-whisper archs (e.g. Voxtral Small) can advertise
         // Feature::InitialPrompt yet reject the whisper-kind run extension
@@ -1450,7 +1478,7 @@ impl TranscriptionManager {
             if let LoadedEngine::TranscribeCpp(session) = &*engine {
                 let model = session.model();
                 let caps = model.capabilities();
-                model_takes_initial_prompt = model.supports(Feature::InitialPrompt);
+                let model_takes_initial_prompt = model.supports(Feature::InitialPrompt);
                 model_is_whisper = model.arch() == "whisper";
                 model_supports_translate = caps.supports_translate;
                 model_languages = caps.languages;
@@ -2066,9 +2094,8 @@ impl PreviewScript {
         tentative: &str,
         supported_languages: &[String],
     ) -> (String, String) {
-        let gap = crate::atype::live_preview::separator(committed, tentative);
         if self.variety.is_none() && self.detect {
-            let text = format!("{committed}{gap}{tentative}");
+            let text = format!("{committed}{tentative}");
             if text.chars().count() >= PREVIEW_DETECTION_MIN_CHARS {
                 self.variety = detect_output_language(&text, supported_languages)
                     .as_deref()
@@ -2079,12 +2106,9 @@ impl PreviewScript {
         match self.variety {
             Some(variety) => (
                 convert_chinese_script(committed, variety, self.script),
-                format!(
-                    "{gap}{}",
-                    convert_chinese_script(tentative, variety, self.script)
-                ),
+                convert_chinese_script(tentative, variety, self.script),
             ),
-            None => (committed.to_string(), format!("{gap}{tentative}")),
+            None => (committed.to_string(), tentative.to_string()),
         }
     }
 }
@@ -2430,7 +2454,12 @@ mod tests {
         let (id, worker) = router.open(Some(token.clone())).unwrap();
         router.feed(&[0.0]);
         assert!(matches!(worker.try_recv(), Ok(StreamCmd::Feed(_))));
-        assert_eq!(router.stop_preview(), Some(id));
+        assert_eq!(
+            router.dispatch_preview(id, || Some("decode")),
+            Some("decode")
+        );
+        assert_eq!(router.stop_preview(|preview| assert!(preview)), Some(id));
+        assert_eq!(router.dispatch_preview(id, || Some("late decode")), None);
         assert!(token.is_cancelled());
         router.feed(&[1.0]);
         assert!(matches!(
@@ -2452,6 +2481,14 @@ mod tests {
         router.cancel();
         let (new_id, worker) = router.open(Some(CancelToken::new())).unwrap();
         assert!(old_token.is_cancelled());
+        assert_eq!(
+            router.dispatch_preview(old_id, || Some("stale decode")),
+            None
+        );
+        assert_eq!(
+            router.dispatch_preview(new_id, || Some("new decode")),
+            Some("new decode")
+        );
         router.finish_feeds(old_id);
         router.feed(&[1.0]);
         assert!(matches!(worker.try_recv(), Ok(StreamCmd::Feed(pcm)) if pcm == [1.0]));

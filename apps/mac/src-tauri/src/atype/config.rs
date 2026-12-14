@@ -6,6 +6,7 @@
 use log::warn;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::AppHandle;
@@ -100,54 +101,68 @@ pub fn load(app: &AppHandle) -> AtypeConfig {
     load_path(&path)
 }
 
-pub fn update<T>(app: &AppHandle, edit: impl FnOnce(&mut AtypeConfig) -> T) -> T {
-    match path(app) {
-        Some(path) => update_path(&path, edit),
-        None => edit(&mut AtypeConfig::default()),
-    }
+pub fn update<T>(app: &AppHandle, edit: impl FnOnce(&mut AtypeConfig) -> T) -> Result<T, String> {
+    let path = path(app).ok_or_else(|| "Atype: could not resolve settings path".to_string())?;
+    update_path(&path, edit)
 }
 
-fn update_path<T>(path: &Path, edit: impl FnOnce(&mut AtypeConfig) -> T) -> T {
+pub(super) fn update_path<T>(
+    path: &Path,
+    edit: impl FnOnce(&mut AtypeConfig) -> T,
+) -> Result<T, String> {
     let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let old = load_path(path);
-    let mut new = old.clone();
+    let describe = |e: io::Error| format!("Atype: {}: {e}", path.display());
+    let old = read_path(path).map_err(describe)?;
+    let mut new = old.clone().unwrap_or_default();
     let result = edit(&mut new);
-    if new != old {
-        save_path(path, &new);
+    if old.as_ref() != Some(&new) {
+        save_path(path, &new).map_err(describe)?;
     }
-    result
+    Ok(result)
+}
+
+fn read_path(path: &Path) -> io::Result<Option<AtypeConfig>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(io::Error::other),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn load_path(path: &Path) -> AtypeConfig {
-    match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+    match read_path(path) {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => {
+            let cfg = AtypeConfig::default();
+            if let Err(e) = save_path(path, &cfg) {
+                warn!("Atype: could not write {}: {}", path.display(), e);
+            }
+            cfg
+        }
+        Err(e) => {
             warn!(
-                "Atype: {} is not valid, using defaults: {}",
+                "Atype: could not read {}, using defaults: {}",
                 path.display(),
                 e
             );
             AtypeConfig::default()
-        }),
-        Err(_) => {
-            let cfg = AtypeConfig::default();
-            save_path(path, &cfg);
-            cfg
         }
     }
 }
 
-fn save_path(path: &Path, cfg: &AtypeConfig) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    match serde_json::to_string_pretty(cfg) {
-        Ok(text) => {
-            if let Err(e) = std::fs::write(path, text + "\n") {
-                warn!("Atype: could not write {}: {}", path.display(), e);
-            }
-        }
-        Err(e) => warn!("Atype: could not serialize config: {}", e),
-    }
+fn save_path(path: &Path, cfg: &AtypeConfig) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Settings path has no parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(temp.as_file_mut(), cfg).map_err(io::Error::other)?;
+    temp.write_all(b"\n")?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 fn expand_home(p: &str) -> PathBuf {
@@ -193,37 +208,13 @@ mod tests {
     }
 
     #[test]
-    fn live_preview_and_shared_settings_do_not_overwrite_each_other() {
+    fn live_preview_write_reports_failure_without_overwriting_unreadable_settings() {
         let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let path = dir.path().join(FILE_NAME);
-        std::thread::scope(|scope| {
-            let (entered, started) = std::sync::mpsc::channel();
-            let (proceed, other_started) = std::sync::mpsc::channel();
-            let first_path = &path;
-            scope.spawn(move || {
-                update_path(first_path, |cfg| {
-                    cfg.live_preview = false;
-                    entered.send(()).unwrap();
-                    other_started.recv().unwrap();
-                });
-            });
-            started.recv().unwrap();
-            let path = &path;
-            scope.spawn(move || {
-                proceed.send(()).unwrap();
-                update_path(path, |cfg| {
-                    cfg.profile = "從 iPhone 同步".into();
-                    cfg.dictionary = vec![super::super::dictionary::DictEntry {
-                        term: "iCloud".into(),
-                        aliases: Vec::new(),
-                    }];
-                });
-            });
-        });
-        let saved = load_path(&path);
-        assert!(!saved.live_preview);
-        assert_eq!(saved.profile, "從 iPhone 同步");
-        assert_eq!(saved.dictionary[0].term, "iCloud");
+        let contents = b"{\"profile\":\"keep me\",";
+        std::fs::write(&path, contents).unwrap();
+        assert!(update_path(&path, |cfg| cfg.live_preview = false).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), contents);
     }
 
     #[test]
