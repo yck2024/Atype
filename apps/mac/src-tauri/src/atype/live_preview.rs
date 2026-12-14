@@ -10,6 +10,7 @@
 //! the text accumulates) so they can be tested without a model.
 
 use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Audio is 16 kHz mono.
 const SAMPLE_RATE: usize = 16_000;
@@ -30,7 +31,7 @@ const MIN_NEW_SAMPLES: usize = SAMPLE_RATE * 3 / 10;
 
 /// Once a window holds this much audio its text is kept as committed and a new
 /// window starts, so each decode stays bounded however long the user talks.
-pub const WINDOW_SAMPLES: usize = SAMPLE_RATE * 15;
+const WINDOW_SAMPLES: usize = SAMPLE_RATE * 15;
 
 /// Consecutive slow decodes after which previewing stops for the session.
 pub const SLOW_STRIKES: u32 = 3;
@@ -42,38 +43,27 @@ pub const SLOW_STRIKES: u32 = 3;
 /// is longer, so a slower model previews less often instead of keeping the
 /// machine busy. A decode slower than the limit counts as a strike;
 /// [`SLOW_STRIKES`] in a row stop the preview for the session.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Scheduler {
-    slow_limit: Duration,
     strikes: u32,
     gave_up: bool,
     next_at: Option<Instant>,
 }
 
 impl Scheduler {
-    /// `cancellable`: an in-flight decode can be aborted at key release, so
-    /// it may take up to a whole tick. Otherwise a decode still running at key
-    /// release delays the final pass, so the limit is half a tick.
-    pub fn new(cancellable: bool) -> Self {
-        Self {
-            slow_limit: if cancellable { TICK } else { TICK / 2 },
-            strikes: 0,
-            gave_up: false,
-            next_at: None,
-        }
-    }
-
     pub fn is_due(&self, now: Instant, window: &Window) -> bool {
         !self.gave_up
-            && window.len() >= MIN_WINDOW_SAMPLES
-            && window.new_samples() >= MIN_NEW_SAMPLES
+            && window.audio().len() >= MIN_WINDOW_SAMPLES
+            && (window.audio().len() == WINDOW_SAMPLES
+                || window.audio().len() - window.decoded >= MIN_NEW_SAMPLES)
             && self.next_at.is_none_or(|at| now >= at)
     }
 
     /// Record a finished decode. Returns `true` when this decode made the
     /// scheduler give up.
-    pub fn record(&mut self, started: Instant, elapsed: Duration) -> bool {
-        if elapsed > self.slow_limit {
+    pub fn record(&mut self, started: Instant, elapsed: Duration, cancellable: bool) -> bool {
+        let slow_limit = if cancellable { TICK } else { TICK / 2 };
+        if elapsed > slow_limit {
             self.strikes += 1;
         } else {
             self.strikes = 0;
@@ -109,64 +99,61 @@ impl Window {
         self.audio.extend_from_slice(frame);
     }
 
-    pub fn len(&self) -> usize {
-        self.audio.len()
-    }
-
-    pub fn new_samples(&self) -> usize {
-        self.audio.len() - self.decoded
-    }
-
     /// The audio to decode now.
     pub fn audio(&self) -> &[f32] {
-        &self.audio
+        &self.audio[..self.audio.len().min(WINDOW_SAMPLES)]
     }
 
-    /// Store the text decoded from the first `decoded` samples of the window.
     /// A full window is committed and the next one starts after it.
-    pub fn apply(&mut self, decoded: usize, text: &str) {
-        let decoded = decoded.min(self.audio.len());
-        let text = text.trim();
-        if decoded >= WINDOW_SAMPLES {
-            self.committed = join(&self.committed, text);
+    pub fn apply(&mut self, text: Option<&str>) {
+        if let Some(text) = text {
+            self.tentative = text.trim().to_string();
+        }
+        self.decoded = self.audio().len();
+        if self.decoded == WINDOW_SAMPLES {
+            self.committed
+                .push_str(separator(&self.committed, &self.tentative));
+            self.committed.push_str(&self.tentative);
             self.tentative.clear();
-            self.audio.drain(..decoded);
+            self.audio.drain(..self.decoded);
             self.decoded = 0;
-        } else {
-            self.tentative = text.to_string();
-            self.decoded = decoded;
         }
     }
 
-    pub fn committed(&self) -> &str {
-        &self.committed
-    }
-
-    pub fn tentative(&self) -> &str {
-        &self.tentative
+    pub fn text(&self) -> (String, String) {
+        let gap = separator(&self.committed, &self.tentative);
+        (self.committed.clone(), format!("{gap}{}", self.tentative))
     }
 }
 
-/// Join two pieces of preview text: a space between words of space-separated
-/// scripts, nothing between CJK text.
-fn join(a: &str, b: &str) -> String {
-    if a.is_empty() {
-        return b.to_string();
-    }
-    if b.is_empty() {
-        return a.to_string();
-    }
-    let a_end = a.chars().next_back().unwrap_or(' ');
-    let b_start = b.chars().next().unwrap_or(' ');
-    if needs_space(a_end) && needs_space(b_start) {
-        format!("{a} {b}")
+pub fn separator(left: &str, right: &str) -> &'static str {
+    let Some(end) = left
+        .graphemes(true)
+        .next_back()
+        .and_then(|g| g.chars().next())
+    else {
+        return "";
+    };
+    let Some(start) = right.chars().next() else {
+        return "";
+    };
+    if (space_separated_word(end)
+        || matches!(end, '.' | ',' | '!' | '?' | ';' | ':' | ')' | '»' | '”'))
+        && (space_separated_word(start) || matches!(start, '(' | '¿' | '¡' | '«' | '“'))
+    {
+        " "
     } else {
-        format!("{a}{b}")
+        ""
     }
 }
 
-fn needs_space(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '\'' | '"')
+fn space_separated_word(c: char) -> bool {
+    c.is_alphanumeric()
+        && !matches!(c,
+            '\u{0e00}'..='\u{0eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' |
+            '\u{3040}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{3400}'..='\u{9fff}' |
+            '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}' | '\u{1b000}'..='\u{1b16f}' |
+            '\u{20000}'..='\u{323af}')
 }
 
 #[cfg(test)]
@@ -179,7 +166,7 @@ mod tests {
 
     #[test]
     fn first_decode_waits_for_enough_speech() {
-        let s = Scheduler::new(true);
+        let s = Scheduler::default();
         let mut w = Window::default();
         let now = Instant::now();
         w.push(&secs(0.4));
@@ -190,13 +177,13 @@ mod tests {
 
     #[test]
     fn decodes_about_once_a_tick_and_only_with_new_audio() {
-        let mut s = Scheduler::new(true);
+        let mut s = Scheduler::default();
         let mut w = Window::default();
         let t0 = Instant::now();
         w.push(&secs(1.0));
         assert!(s.is_due(t0, &w));
-        s.record(t0, Duration::from_millis(200));
-        w.apply(w.len(), "hello");
+        s.record(t0, Duration::from_millis(200), true);
+        w.apply(Some("hello"));
 
         // Not before the tick, even with new audio.
         w.push(&secs(0.5));
@@ -204,32 +191,32 @@ mod tests {
         assert!(s.is_due(t0 + TICK, &w));
 
         // After the tick but nothing new (the VAD dropped silence): skip.
-        s.record(t0 + TICK, Duration::from_millis(200));
-        w.apply(w.len(), "hello there");
+        s.record(t0 + TICK, Duration::from_millis(200), true);
+        w.apply(Some("hello there"));
         assert!(!s.is_due(t0 + TICK * 3, &w));
     }
 
     #[test]
     fn slower_decodes_space_out_the_ticks() {
-        let mut s = Scheduler::new(true);
+        let mut s = Scheduler::default();
         let mut w = Window::default();
         w.push(&secs(2.0));
         let t0 = Instant::now();
-        s.record(t0, Duration::from_millis(800));
+        s.record(t0, Duration::from_millis(800), true);
         assert!(!s.is_due(t0 + Duration::from_millis(1500), &w));
         assert!(s.is_due(t0 + Duration::from_millis(1600), &w));
     }
 
     #[test]
     fn gives_up_after_consecutive_slow_decodes() {
-        let mut s = Scheduler::new(true);
+        let mut s = Scheduler::default();
         let t0 = Instant::now();
         let slow = Duration::from_millis(1200);
-        assert!(!s.record(t0, slow));
-        assert!(!s.record(t0, slow));
-        assert!(s.record(t0, slow), "third slow decode gives up");
+        assert!(!s.record(t0, slow, true));
+        assert!(!s.record(t0, slow, true));
+        assert!(s.record(t0, slow, true), "third slow decode gives up");
         assert!(s.gave_up());
-        assert!(!s.record(t0, slow), "reports giving up only once");
+        assert!(!s.record(t0, slow, true), "reports giving up only once");
 
         let mut w = Window::default();
         w.push(&secs(5.0));
@@ -238,67 +225,92 @@ mod tests {
 
     #[test]
     fn a_fast_decode_resets_the_strikes() {
-        let mut s = Scheduler::new(true);
+        let mut s = Scheduler::default();
         let t0 = Instant::now();
         let slow = Duration::from_millis(1200);
-        s.record(t0, slow);
-        s.record(t0, slow);
-        s.record(t0, Duration::from_millis(300));
-        assert!(!s.record(t0, slow));
-        assert!(!s.record(t0, slow));
+        s.record(t0, slow, true);
+        s.record(t0, slow, true);
+        s.record(t0, Duration::from_millis(300), true);
+        assert!(!s.record(t0, slow, true));
+        assert!(!s.record(t0, slow, true));
         assert!(!s.gave_up());
     }
 
     #[test]
     fn non_cancellable_engines_have_a_tighter_limit() {
-        let mut s = Scheduler::new(false);
+        let mut s = Scheduler::default();
         let t0 = Instant::now();
         let d = Duration::from_millis(700);
-        s.record(t0, d);
-        s.record(t0, d);
-        assert!(s.record(t0, d));
+        s.record(t0, d, false);
+        s.record(t0, d, false);
+        assert!(s.record(t0, d, false));
 
-        let mut c = Scheduler::new(true);
-        c.record(t0, d);
-        c.record(t0, d);
-        assert!(!c.record(t0, d));
+        let mut c = Scheduler::default();
+        c.record(t0, d, true);
+        c.record(t0, d, true);
+        assert!(!c.record(t0, d, true));
     }
 
     #[test]
     fn full_windows_are_committed_and_the_next_starts_after_them() {
         let mut w = Window::default();
         w.push(&secs(10.0));
-        w.apply(w.len(), " first part ");
-        assert_eq!(w.committed(), "");
-        assert_eq!(w.tentative(), "first part");
+        w.apply(Some(" first part "));
+        assert_eq!(w.text(), ("".into(), "first part".into()));
 
-        w.push(&secs(6.0));
-        let decoded = w.len();
-        // Audio arriving while the decode ran stays for the next window.
-        w.push(&secs(0.5));
-        w.apply(decoded, "first part done");
-        assert_eq!(w.committed(), "first part done");
-        assert_eq!(w.tentative(), "");
-        assert_eq!(w.len(), SAMPLE_RATE / 2);
-        assert_eq!(w.new_samples(), SAMPLE_RATE / 2);
+        w.push(&secs(5.0));
+        w.push(&vec![1.0; SAMPLE_RATE]);
+        assert_eq!(w.audio().len(), WINDOW_SAMPLES);
+        assert!(w.audio().iter().all(|sample| *sample == 0.0));
+        w.apply(Some("first part done"));
+        assert_eq!(w.text(), ("first part done".into(), "".into()));
+        assert_eq!(w.audio(), vec![1.0; SAMPLE_RATE]);
 
-        w.push(&secs(1.0));
-        w.apply(w.len(), "second");
-        assert_eq!(w.committed(), "first part done");
-        assert_eq!(w.tentative(), "second");
-
-        w.push(&secs(15.0));
-        w.apply(w.len(), "second part");
-        assert_eq!(w.committed(), "first part done second part");
-        assert_eq!(w.len(), 0);
+        w.apply(Some("second"));
+        assert_eq!(w.text(), ("first part done".into(), " second".into()));
+        w.push(&secs(14.0));
+        w.apply(Some("second part"));
+        assert_eq!(w.text(), ("first part done second part".into(), "".into()));
+        assert!(w.audio().is_empty());
     }
 
     #[test]
-    fn joins_cjk_without_spaces() {
-        assert_eq!(join("今天開會", "在三樓"), "今天開會在三樓");
-        assert_eq!(join("hello.", "World"), "hello. World");
-        assert_eq!(join("開會", "Costco"), "開會Costco");
-        assert_eq!(join("", "x"), "x");
-        assert_eq!(join("x", ""), "x");
+    fn a_failed_full_window_keeps_visible_words_and_advances_to_new_audio() {
+        let s = Scheduler::default();
+        let mut w = Window::default();
+        w.push(&secs(14.875));
+        w.apply(Some("last visible words"));
+        w.push(&secs(0.125));
+        assert!(s.is_due(Instant::now(), &w));
+        w.push(&vec![1.0; SAMPLE_RATE]);
+        assert_eq!(w.audio().len(), WINDOW_SAMPLES);
+        w.apply(None);
+        assert_eq!(w.text(), ("last visible words".into(), "".into()));
+        assert_eq!(w.audio(), vec![1.0; SAMPLE_RATE]);
+        assert!(s.is_due(Instant::now(), &w));
+    }
+
+    #[test]
+    fn visible_window_boundaries_survive_commit() {
+        for (first, second, gap) in [
+            ("está", "bien", " "),
+            ("esta\u{301}", "bien", " "),
+            ("привіт", "світе", " "),
+            ("今天開會", "在三樓", ""),
+            ("開會", "Costco", ""),
+            ("Costco", "開會", ""),
+            ("hello.", "World", " "),
+            ("hello", ", world", ""),
+        ] {
+            let mut w = Window::default();
+            w.push(&secs(15.0));
+            w.apply(Some(first));
+            w.push(&secs(1.0));
+            w.apply(Some(second));
+            assert_eq!(w.text(), (first.into(), format!("{gap}{second}")));
+            w.push(&secs(14.0));
+            w.apply(Some(second));
+            assert_eq!(w.text(), (format!("{first}{gap}{second}"), "".into()));
+        }
     }
 }

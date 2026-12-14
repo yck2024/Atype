@@ -18,7 +18,7 @@ use crate::settings::{get_settings, write_settings, AppSettings, LLMPrompt};
 use chrono::{DateTime, SecondsFormat, Utc};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
 pub const FILE_NAME: &str = "atype-shared.json";
@@ -126,7 +126,7 @@ pub fn apply(shared: &SharedConfig, settings: &mut AppSettings, cfg: &mut AtypeC
     cfg.profile = shared.profile.clone();
 }
 
-fn read(path: &PathBuf) -> Option<SharedConfig> {
+fn read(path: &Path) -> Option<SharedConfig> {
     let text = std::fs::read_to_string(path).ok()?;
     match serde_json::from_str(&text) {
         Ok(c) => Some(c),
@@ -139,21 +139,25 @@ fn read(path: &PathBuf) -> Option<SharedConfig> {
 
 /// The settings page picked a command prompt: share it with the iPhone.
 pub fn choose(app: &AppHandle, id: &str) {
-    let mut cfg = config::load(app);
-    cfg.shared_command_prompt_id = Some(id.to_string());
-    config::save(app, &cfg);
+    config::update(app, |cfg| {
+        cfg.shared_command_prompt_id = Some(id.to_string())
+    });
     push(app);
 }
 
 /// Write the local state to the shared file and remember the timestamp.
 pub fn push(app: &AppHandle) {
     crate::tray::update_tray_menu(app);
-    let mut cfg = config::load(app);
-    let Some(path) = file_path(app, &cfg) else {
-        return;
-    };
+    config::update(app, |cfg| {
+        if let Some(path) = file_path(app, cfg) {
+            write_shared(app, cfg, &path);
+        }
+    });
+}
+
+fn write_shared(app: &AppHandle, cfg: &mut AtypeConfig, path: &Path) {
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    let mut shared = from_local(&get_settings(app), &cfg);
+    let mut shared = from_local(&get_settings(app), cfg);
     shared.updated_at = Some(now.clone());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -163,40 +167,40 @@ pub fn push(app: &AppHandle) {
     };
     // Write in place (not temp file + rename): iCloud Drive reliably picks up
     // an in-place change, while a renamed-over file did not reach the iPhone.
-    if let Err(e) = std::fs::write(&path, text + "\n") {
+    if let Err(e) = std::fs::write(path, text + "\n") {
         warn!("Atype shared: could not write {}: {}", path.display(), e);
         return;
     }
     cfg.shared_synced_at = Some(now);
     cfg.shared_command_prompt_id = Some(shared.command_prompt_id);
-    config::save(app, &cfg);
 }
 
 /// Pull a newer shared file, or create it when missing. Returns whether the
 /// local state changed.
 pub fn sync(app: &AppHandle) -> bool {
-    let mut cfg = config::load(app);
-    let Some(path) = file_path(app, &cfg) else {
-        return false;
-    };
-    let Some(shared) = read(&path) else {
-        if !path.exists() {
-            push(app);
+    let Some((path, selection_changed)) = config::update(app, |cfg| {
+        let path = file_path(app, cfg)?;
+        let Some(shared) = read(&path) else {
+            if !path.exists() {
+                write_shared(app, cfg, &path);
+            }
+            return None;
+        };
+        let theirs = parse(shared.updated_at.as_deref());
+        let ours = parse(cfg.shared_synced_at.as_deref());
+        if theirs.is_none() || theirs <= ours {
+            return None;
         }
+        let mut settings = get_settings(app);
+        let selected = settings.post_process_selected_prompt_id.clone();
+        apply(&shared, &mut settings, cfg);
+        let selection_changed = settings.post_process_selected_prompt_id != selected;
+        write_settings(app, settings);
+        cfg.shared_synced_at = shared.updated_at;
+        Some((path, selection_changed))
+    }) else {
         return false;
     };
-    let theirs = parse(shared.updated_at.as_deref());
-    let ours = parse(cfg.shared_synced_at.as_deref());
-    if theirs.is_none() || theirs <= ours {
-        return false;
-    }
-    let mut settings = get_settings(app);
-    let selected = settings.post_process_selected_prompt_id.clone();
-    apply(&shared, &mut settings, &mut cfg);
-    let selection_changed = settings.post_process_selected_prompt_id != selected;
-    write_settings(app, settings);
-    cfg.shared_synced_at = shared.updated_at.clone();
-    config::save(app, &cfg);
     if selection_changed {
         let _ = app.emit(
             "settings-changed",

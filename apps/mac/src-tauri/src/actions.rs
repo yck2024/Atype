@@ -36,6 +36,7 @@ struct RecordingErrorEvent {
 struct FinishGuard(AppHandle, Arc<TranscriptionManager>);
 impl Drop for FinishGuard {
     fn drop(&mut self) {
+        self.1.cancel_stream();
         self.1.maybe_unload_immediately("transcription session");
         if let Some(c) = self.0.try_state::<TranscriptionCoordinator>() {
             c.notify_processing_finished();
@@ -612,6 +613,9 @@ impl ShortcutAction for TranscribeAction {
     }
 
     fn stop(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
+        let tm = Arc::clone(&app.state::<Arc<TranscriptionManager>>());
+        let preview_id = tm.stop_live_preview();
+
         // Prevent a slow microphone from emitting a ready event or start chime
         // after the user has already requested stop.
         app.state::<Arc<AudioRecordingManager>>()
@@ -625,7 +629,6 @@ impl ShortcutAction for TranscribeAction {
 
         let ah = app.clone();
         let rm = Arc::clone(&app.state::<Arc<AudioRecordingManager>>());
-        let tm = Arc::clone(&app.state::<Arc<TranscriptionManager>>());
         let hm = Arc::clone(&app.state::<Arc<HistoryManager>>());
 
         set_tray_state(app, TrayIconState::Transcribing);
@@ -636,10 +639,8 @@ impl ShortcutAction for TranscribeAction {
         let style = get_settings(app).overlay_style;
         // Capture this before finalizing the stream so every later working state
         // targets the same overlay that was shown for this transcription.
-        let use_streaming_overlay = should_use_streaming_overlay(style, tm.is_streaming());
-        // Atype: a live-preview card shows the final text in place of the
-        // preview once the full pass is done.
-        let replace_preview = use_streaming_overlay && tm.is_live_preview();
+        let use_streaming_overlay =
+            should_use_streaming_overlay(style, preview_id.is_some() || tm.is_streaming());
         if use_streaming_overlay {
             tm.emit_stream_working(StreamWorkKind::Transcribing);
         } else {
@@ -758,8 +759,8 @@ impl ShortcutAction for TranscribeAction {
                                 utils::redact_text(&transcription)
                             );
 
-                            if replace_preview {
-                                tm.show_final_text(&transcription);
+                            if let Some(id) = preview_id.filter(|_| use_streaming_overlay) {
+                                tm.show_final_text(id, &transcription);
                             }
                             if post_process {
                                 if use_streaming_overlay {

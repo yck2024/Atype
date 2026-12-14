@@ -436,6 +436,7 @@ dependencies = [
  "tokio",
  "transcribe-cpp",
  "transcribe-rs",
+ "unicode-segmentation",
  "vad-rs",
  "whatlang",
 ]

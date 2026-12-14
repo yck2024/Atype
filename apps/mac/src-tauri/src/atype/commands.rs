@@ -95,11 +95,14 @@ pub fn get_atype_config(app: AppHandle) -> Result<AtypeConfigView, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn set_atype_config(app: AppHandle, config: AtypeConfig) -> Result<AtypeConfigView, String> {
-    let stored = config::load(&app);
-    let cfg = sanitize(config, &stored);
-    let dictionary_changed = cfg.dictionary != stored.dictionary || cfg.profile != stored.profile;
-    let brain_moved = cfg.brain_dir != stored.brain_dir;
-    config::save(&app, &cfg);
+    let (dictionary_changed, brain_moved) = config::update(&app, |stored| {
+        let cfg = sanitize(config, stored);
+        let dictionary_changed =
+            cfg.dictionary != stored.dictionary || cfg.profile != stored.profile;
+        let brain_moved = cfg.brain_dir != stored.brain_dir;
+        *stored = cfg;
+        (dictionary_changed, brain_moved)
+    });
     if brain_moved {
         // A different folder may already hold a newer shared file.
         super::shared::sync(&app);
@@ -138,9 +141,7 @@ pub fn get_style_rotation(app: AppHandle) -> Result<StyleRotationView, String> {
 pub fn set_style_rotation(app: AppHandle, ids: Vec<String>) -> Result<StyleRotationView, String> {
     let prompts = crate::settings::get_settings(&app).post_process_prompts;
     let rotation = super::style::sanitize(&ids, &prompts)?;
-    let mut cfg = config::load(&app);
-    cfg.style_rotation = rotation;
-    config::save(&app, &cfg);
+    config::update(&app, |cfg| cfg.style_rotation = rotation);
     super::style::rotation_saved(&app);
     Ok(rotation_view(&app))
 }
@@ -155,9 +156,7 @@ pub fn get_live_preview(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn set_live_preview(app: AppHandle, enabled: bool) -> Result<bool, String> {
-    let mut cfg = config::load(&app);
-    cfg.live_preview = enabled;
-    config::save(&app, &cfg);
+    config::update(&app, |cfg| cfg.live_preview = enabled);
     Ok(config::load(&app).live_preview)
 }
 

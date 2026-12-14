@@ -425,7 +425,7 @@
         },
         "livePreview": {
           "title": "Live Words While Recording",
-          "description": "With the Live overlay, show the words recognised so far while you hold the key, updated about once a second. Models without streaming do this by re-transcribing the recording as you talk; the pasted text still comes from the full transcription when you let go. Turns itself off for a recording if the model is too slow on this Mac."
+          "description": "With the Live overlay, show the words recognised so far while you hold the key, updated about once a second. Models without streaming do this by re-transcribing the recording as you talk; the pasted text still comes from the full transcription when you let go. If the model is too slow on this Mac, the preview stops updating but keeps the words already shown."
         },
         "position": {
           "title": "Overlay Position",

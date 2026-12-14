@@ -70,6 +70,7 @@ regex = "1"
 # ISO 639-1 codes in model metadata to whatlang's 639-3 codes.
 whatlang = "0.16"
 isolang = "2"
+unicode-segmentation = "1"
 chrono = "0.4"
 rusqlite = { version = "0.37", features = ["bundled"] }
 tar = "0.4.44"
