@@ -953,6 +953,18 @@ pub fn get_default_settings() -> AppSettings {
             current_binding: default_post_process_shortcut.to_string(),
         },
     );
+    // Atype: Shift+F2 steps the AI style F2 uses (macOS only).
+    #[cfg(target_os = "macos")]
+    bindings.insert(
+        crate::atype::style::BINDING_ID.to_string(),
+        ShortcutBinding {
+            id: crate::atype::style::BINDING_ID.to_string(),
+            name: "Switch AI Style".to_string(),
+            description: "Steps through the AI styles the post-processing hotkey uses.".to_string(),
+            default_binding: "shift+f2".to_string(),
+            current_binding: "shift+f2".to_string(),
+        },
+    );
     bindings.insert(
         "cancel".to_string(),
         ShortcutBinding {

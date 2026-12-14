@@ -12,7 +12,21 @@ import type {
 import i18n, { syncLanguageFromSettings } from "@/i18n";
 import { getLanguageDirection } from "@/lib/utils/rtl";
 
-type OverlayState = "recording" | "streaming" | "transcribing" | "processing";
+type OverlayState =
+  | "recording"
+  | "streaming"
+  | "transcribing"
+  | "processing"
+  // Atype: the Shift+F2 AI style badge (shown for ~1.5 s while idle).
+  | "style";
+
+/** Atype: `atype::style::StyleInfo`. position is 1-based, 0 = outside the rotation. */
+interface AiStyle {
+  id: string;
+  name: string;
+  position: number;
+  total: number;
+}
 
 // Number of reactive bars in the waveform (the simple, smoothed style shared by
 // every overlay form). Mic levels arrive as 16 FFT buckets; we take the first N.
@@ -26,6 +40,8 @@ const RecordingOverlay: React.FC = () => {
   const [state, setState] = useState<OverlayState>("recording");
   // Atype: true while a command-hotkey (LLM) session is on screen.
   const [commandMode, setCommandMode] = useState(false);
+  // Atype: the AI style of this session, or the one the badge announces.
+  const [aiStyle, setAiStyle] = useState<AiStyle | null>(null);
   // `Stream::play()` returning does not mean hardware callbacks are flowing.
   // Stay visually in an arming state until the backend processes the first
   // actual microphone sample chunk.
@@ -98,6 +114,11 @@ const RecordingOverlay: React.FC = () => {
         (event) => setCommandMode(event.payload === true),
       );
 
+      const unlistenStyle = await listen<AiStyle | null>(
+        "atype-style",
+        (event) => setAiStyle(event.payload ?? null),
+      );
+
       const unlistenHide = await listen("hide-overlay", () => {
         setIsVisible(false);
         setCaptureReady(false);
@@ -133,6 +154,7 @@ const RecordingOverlay: React.FC = () => {
       return () => {
         unlistenShow();
         unlistenMode();
+        unlistenStyle();
         unlistenHide();
         unlistenReady();
         unlistenLevel();
@@ -216,12 +238,15 @@ const RecordingOverlay: React.FC = () => {
     <div className="sbase">
       <div className="sbase-l">
         {commandMode ? (
-          <span
-            className={`sspark ${captureReady ? "" : "arming"}`}
-            aria-hidden="true"
-          >
-            {AI_SPARK}
-          </span>
+          <>
+            <span
+              className={`sspark ${captureReady ? "" : "arming"}`}
+              aria-hidden="true"
+            >
+              {AI_SPARK}
+            </span>
+            {aiStyle && <span className="sstyle-name">{aiStyle.name}</span>}
+          </>
         ) : (
           <span className={`sdot ${captureReady ? "ready" : "arming"}`} />
         )}
@@ -272,7 +297,9 @@ const RecordingOverlay: React.FC = () => {
           key={session}
           className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${
             commandMode || (working && workKind === "polishing") ? "ai" : ""
-          } ${isVisible ? "" : "leaving"}`}
+          } ${commandMode && aiStyle && !working ? "styled" : ""} ${
+            isVisible ? "" : "leaving"
+          }`}
         >
           <div className="stext">
             <div className="stext-clip">
@@ -307,6 +334,39 @@ const RecordingOverlay: React.FC = () => {
     );
   }
 
+  // ---- Atype: the Shift+F2 badge, e.g. 「AI 風格：正式信件／回信（2/2）」 ----
+  if (state === "style") {
+    return (
+      <div
+        dir={direction}
+        className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
+      >
+        <div className="scard compact sbadge ai" role="status">
+          <div className="sbadge-row">
+            <span className="sspark" aria-hidden="true">
+              {AI_SPARK}
+            </span>
+            {aiStyle && (
+              <>
+                <span className="sbadge-label">
+                  {t("overlay.style", { name: aiStyle.name })}
+                </span>
+                {aiStyle.position > 0 && (
+                  <span className="sbadge-count">
+                    {t("overlay.styleCount", {
+                      position: aiStyle.position,
+                      total: aiStyle.total,
+                    })}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // ---- Minimal overlay: exactly one row at a time — waveform (recording), or a
   // spinner + label (transcribing / processing). Never both. The pill animates its
   // width between them; the cancel button is in both rows so it stays put.
@@ -324,7 +384,7 @@ const RecordingOverlay: React.FC = () => {
       <div
         className={`scard compact ${working && isVisible ? "cworking" : ""} ${
           commandMode || state === "processing" ? "ai" : ""
-        }`}
+        } ${commandMode && aiStyle && !working ? "styled" : ""}`}
       >
         {working
           ? workingRow(workLabel, true, state === "processing")

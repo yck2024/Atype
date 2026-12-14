@@ -47,6 +47,13 @@ pub struct AtypeConfig {
     /// `updated_at` of the shared file (atype-shared.json) last applied or
     /// written. Managed by the app.
     pub shared_synced_at: Option<String>,
+    /// The `command_prompt_id` of the shared file, kept apart from this Mac's
+    /// selection, which Shift+F2 changes. Managed by the app.
+    pub shared_command_prompt_id: Option<String>,
+    /// Prompt ids Shift+F2 steps through, in order (at most
+    /// `style::MAX_ROTATION`). Mac only; not shared with the iPhone. Edited
+    /// with `set_style_rotation`, not `set_atype_config`.
+    pub style_rotation: Vec<String>,
 }
 
 impl Default for AtypeConfig {
@@ -62,6 +69,8 @@ impl Default for AtypeConfig {
             command_timeout_ms: 12_000,
             profile: String::new(),
             shared_synced_at: None,
+            shared_command_prompt_id: None,
+            style_rotation: super::style::default_rotation(),
         }
     }
 }

@@ -219,7 +219,7 @@ mod imp {
                 if ctx.suspended {
                     return false;
                 }
-                id.as_str() != "transcribe_with_post_process" || ctx.post_process_enabled
+                !crate::atype::style::needs_post_processing(id) || ctx.post_process_enabled
             })
             .cloned()
             .collect();

@@ -126,6 +126,9 @@ impl HandyKeysState {
         let mut binding_to_hotkey: HashMap<String, HotkeyId> = HashMap::new();
         let mut hotkey_to_binding: HashMap<HotkeyId, (String, String)> = HashMap::new(); // (binding_id, hotkey_string)
 
+        // Atype: a modifier change while F1/F2 is held is not its release.
+        let mut held_fkeys = crate::atype::hotkey::HeldFKeys::default();
+
         loop {
             // Check for hotkey events (non-blocking)
             while let Some(event) = manager.try_recv() {
@@ -135,6 +138,9 @@ impl HandyKeysState {
                         binding_id, hotkey_string, event.state
                     );
                     let is_pressed = event.state == HotkeyState::Pressed;
+                    if !held_fkeys.forward(binding_id, hotkey_string, is_pressed) {
+                        continue;
+                    }
                     handle_shortcut_event(
                         &app,
                         binding_id,
@@ -143,6 +149,15 @@ impl HandyKeysState {
                         InputSource::HandyKeys,
                     );
                 }
+            }
+            for (binding_id, hotkey_string) in held_fkeys.released() {
+                handle_shortcut_event(
+                    &app,
+                    &binding_id,
+                    &hotkey_string,
+                    false,
+                    InputSource::HandyKeys,
+                );
             }
 
             // Check for commands (non-blocking with timeout)
@@ -490,7 +505,7 @@ pub fn init_shortcuts(app: &AppHandle) -> Result<(), String> {
             continue;
         }
         // Skip post-processing shortcut when the feature is disabled
-        if id == "transcribe_with_post_process" && !user_settings.post_process_enabled {
+        if crate::atype::style::needs_post_processing(&id) && !user_settings.post_process_enabled {
             continue;
         }
 

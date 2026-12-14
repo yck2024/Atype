@@ -63,6 +63,8 @@ struct MenuInputs {
     downloaded_models: Vec<(String, String)>,
     locale: String,
     update_checks_enabled: bool,
+    /// Atype: the 「AI 風格」 list, `(prompt id, name, checked)`.
+    ai_styles: Vec<(String, String, bool)>,
 }
 
 /// Complete description of what the tray should look like.
@@ -214,6 +216,13 @@ pub fn get_icon_path(theme: AppTheme, state: TrayIconState, warning: bool) -> &'
     }
 }
 
+/// Atype: whether a session is recording or processing (the tray's own
+/// recording state).
+pub fn is_busy(app: &AppHandle) -> bool {
+    app.try_state::<TrayState>()
+        .is_some_and(|state| state.lock().icon_state.is_busy())
+}
+
 /// Sets the recording state shown by the tray (icon + Cancel/model menu).
 pub fn set_tray_state(app: &AppHandle, state: TrayIconState) {
     sync_tray_with(app, |inner| inner.icon_state = state);
@@ -229,6 +238,11 @@ pub fn refresh_tray_icon(app: &AppHandle) {
 /// list/selection/loaded state, language, settings).
 pub fn update_tray_menu(app: &AppHandle) {
     sync_tray(app);
+}
+
+/// Like [`update_tray_menu`], but rebuilds even when the inputs are unchanged.
+pub fn rebuild_menu(app: &AppHandle) {
+    sync_tray_with(app, |inner| inner.applied_menu = None);
 }
 
 /// Records the current desired tray state and schedules one apply on the main
@@ -324,6 +338,16 @@ fn compute_desired(app: &AppHandle, icon_state: TrayIconState) -> TrayDesired {
         .collect();
     downloaded_models.sort_by(|a, b| a.1.cmp(&b.1));
 
+    let ai_styles = if cfg!(target_os = "macos") && settings.post_process_enabled {
+        crate::atype::style::menu_entries(
+            &crate::atype::config::load(app).style_rotation,
+            &settings.post_process_prompts,
+            settings.post_process_selected_prompt_id.as_deref(),
+        )
+    } else {
+        Vec::new()
+    };
+
     TrayDesired {
         icon_path: get_icon_path(theme, icon_state, warning),
         menu: MenuInputs {
@@ -334,6 +358,7 @@ fn compute_desired(app: &AppHandle, icon_state: TrayIconState) -> TrayDesired {
             downloaded_models,
             locale: settings.app_language,
             update_checks_enabled: settings.update_checks_enabled,
+            ai_styles,
         },
     }
 }
@@ -554,7 +579,28 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
             None::<&str>,
         )?;
 
-        Menu::with_items(
+        // Atype: the 「AI 風格」 list (Shift+F2 steps through the same list).
+        let ai_style_submenu = if inputs.ai_styles.is_empty() {
+            None
+        } else {
+            let current = inputs
+                .ai_styles
+                .iter()
+                .find(|(_, _, checked)| *checked)
+                .map(|(_, name, _)| name.as_str())
+                .unwrap_or_default();
+            let label = strings.ai_style.replace("{name}", current);
+            let submenu = Submenu::with_id(app, "ai_style_submenu", &label, true)?;
+            for (id, name, checked) in &inputs.ai_styles {
+                let item_id = format!("{}{}", crate::atype::style::MENU_PREFIX, id);
+                let item =
+                    CheckMenuItem::with_id(app, &item_id, name, true, *checked, None::<&str>)?;
+                submenu.append(&item)?;
+            }
+            Some(submenu)
+        };
+
+        let menu = Menu::with_items(
             app,
             &[
                 &version_i,
@@ -569,7 +615,13 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
                 &separator()?,
                 &quit_i,
             ],
-        )?
+        )?;
+        if let Some(submenu) = ai_style_submenu {
+            // Right below 複製最新轉錄 and its separator.
+            menu.insert(&submenu, 4)?;
+            menu.insert(&separator()?, 5)?;
+        }
+        menu
     };
 
     // When update checks are forced off (e.g. HANDY_DISABLE_UPDATER, set by
@@ -694,6 +746,7 @@ mod tests {
             downloaded_models: vec![("small".to_string(), "Small".to_string())],
             locale: "en".to_string(),
             update_checks_enabled: true,
+            ai_styles: vec![("atype_smart".to_string(), "Smart".to_string(), true)],
         }
     }
 

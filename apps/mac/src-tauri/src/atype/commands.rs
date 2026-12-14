@@ -75,6 +75,8 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
         .filter(|d| !d.is_empty());
     incoming.defaults_version = stored.defaults_version;
     incoming.shared_synced_at = stored.shared_synced_at.clone();
+    incoming.shared_command_prompt_id = stored.shared_command_prompt_id.clone();
+    incoming.style_rotation = stored.style_rotation.clone();
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming
         .command_timeout_ms
@@ -104,6 +106,42 @@ pub fn set_atype_config(app: AppHandle, config: AtypeConfig) -> Result<AtypeConf
         super::shared::push(&app);
     }
     Ok(view(&app, config::load(&app)))
+}
+
+/// The Shift+F2 rotation as the settings page edits it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Type)]
+pub struct StyleRotationView {
+    /// Usable prompt ids, in order (deleted prompts left out).
+    pub ids: Vec<String>,
+    pub max: u32,
+}
+
+fn rotation_view(app: &AppHandle) -> StyleRotationView {
+    let prompts = crate::settings::get_settings(app).post_process_prompts;
+    StyleRotationView {
+        ids: super::style::live(&config::load(app).style_rotation, &prompts),
+        max: super::style::MAX_ROTATION as u32,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_style_rotation(app: AppHandle) -> Result<StyleRotationView, String> {
+    Ok(rotation_view(&app))
+}
+
+/// Save the Shift+F2 rotation: known prompts only, no duplicates, 1 to
+/// `MAX_ROTATION` entries. Mac only; not pushed to the iPhone.
+#[tauri::command]
+#[specta::specta]
+pub fn set_style_rotation(app: AppHandle, ids: Vec<String>) -> Result<StyleRotationView, String> {
+    let prompts = crate::settings::get_settings(&app).post_process_prompts;
+    let rotation = super::style::sanitize(&ids, &prompts)?;
+    let mut cfg = config::load(&app);
+    cfg.style_rotation = rotation;
+    config::save(&app, &cfg);
+    super::style::rotation_saved(&app);
+    Ok(rotation_view(&app))
 }
 
 /// Open the second-brain folder in Finder, creating it first if needed.

@@ -13,7 +13,7 @@ use crate::settings::{
 use log::info;
 use tauri::AppHandle;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// Version 1: LLM cleanup on, Traditional output, a useful history size,
 /// no upstream "what's new" notes.
@@ -87,6 +87,20 @@ fn apply_v7(s: &mut AppSettings) -> bool {
     move_mac_default(s, "transcribe_with_post_process", OLD_POST_PROCESS_DEFAULT)
 }
 
+/// Version 8: Shift+F2 steps the AI style rotation on macOS. The binding is
+/// merged in from the defaults when settings load (and `atype.json` gets the
+/// 萬用口令 → 正式信件／回信 rotation from its defaults); this makes sure it is
+/// there.
+fn apply_v8(s: &mut AppSettings) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let id = super::style::BINDING_ID;
+    if let Some(default) = crate::settings::get_default_settings().bindings.remove(id) {
+        s.bindings.entry(id.to_string()).or_insert(default);
+    }
+}
+
 /// Point Reset at the new built-in default and move a binding still on the old
 /// one, unless another Atype shortcut already uses the new key.
 fn move_mac_default(s: &mut AppSettings, id: &str, old_default: &str) -> bool {
@@ -155,6 +169,10 @@ fn apply_pending(settings: &mut AppSettings, mut applied: u32) -> (u32, bool) {
         applied = 5;
     }
     if applied == 5 || applied == 6 {
+        applied = 7;
+    }
+    if applied == 7 {
+        apply_v8(settings);
         applied = VERSION;
     }
     (applied, moved_shortcut)
@@ -370,6 +388,34 @@ mod tests {
             s.bindings["transcribe_with_post_process"].current_binding,
             "f1"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn v8_adds_shift_f2_for_the_style_rotation() {
+        let id = crate::atype::style::BINDING_ID;
+        let mut s = crate::settings::get_default_settings();
+        s.bindings.remove(id);
+        assert_eq!(apply_pending(&mut s, 7), (VERSION, false));
+        assert_eq!(s.bindings[id].current_binding, "shift+f2");
+        assert_eq!(s.bindings[id].default_binding, "shift+f2");
+        // F2 itself is untouched and distinct from Shift+F2.
+        assert_eq!(post_process(&s), ("f2", "f2"));
+        assert!(!crate::atype::hotkey::fkey_conflict(
+            &s,
+            "transcribe_with_post_process",
+            "f2"
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn v8_keeps_a_rotation_key_the_user_picked() {
+        let id = crate::atype::style::BINDING_ID;
+        let mut s = crate::settings::get_default_settings();
+        s.bindings.get_mut(id).unwrap().current_binding = "option+f2".into();
+        apply_v8(&mut s);
+        assert_eq!(s.bindings[id].current_binding, "option+f2");
     }
 
     #[test]

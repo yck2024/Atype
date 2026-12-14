@@ -3,9 +3,10 @@
 //! `atype-shared.json` lives in the second-brain folder (iCloud Drive /
 //! service-db/Atype by default) and has the same shape as the iPhone's
 //! `SharedConfig` (apps/ios/AtypeCore). The newest `updated_at` wins:
-//! - [`sync`] (startup, before each dictation, when the settings page loads)
-//!   applies a file newer than the last sync, or creates the file from the
-//!   local state when it does not exist yet;
+//! - [`sync`] (startup, when a dictation starts and is processed, before a
+//!   Mac style change, when the settings page loads) applies a file newer than
+//!   the last sync, or creates the file from the local state when it does not
+//!   exist yet;
 //! - [`push`] (after any local prompt or dictionary change) writes the local
 //!   state with a fresh timestamp.
 //!
@@ -18,7 +19,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 pub const FILE_NAME: &str = "atype-shared.json";
 
@@ -62,7 +63,8 @@ fn file_path(app: &AppHandle, cfg: &AtypeConfig) -> Option<PathBuf> {
     config::brain_dir(app, cfg).map(|d| d.join(FILE_NAME))
 }
 
-/// The local state as a shared config (no timestamp).
+/// The local state as a shared config (no timestamp). The command prompt is
+/// the shared choice, not this Mac's Shift+F2 selection.
 pub fn from_local(settings: &AppSettings, cfg: &AtypeConfig) -> SharedConfig {
     SharedConfig {
         prompts: settings
@@ -74,9 +76,13 @@ pub fn from_local(settings: &AppSettings, cfg: &AtypeConfig) -> SharedConfig {
                 prompt: p.prompt.clone(),
             })
             .collect(),
-        command_prompt_id: settings
-            .post_process_selected_prompt_id
-            .clone()
+        command_prompt_id: cfg
+            .shared_command_prompt_id
+            .as_ref()
+            .or(settings.post_process_selected_prompt_id.as_ref())
+            .filter(|id| settings.post_process_prompts.iter().any(|p| &p.id == *id))
+            .or_else(|| settings.post_process_prompts.first().map(|p| &p.id))
+            .cloned()
             .unwrap_or_else(|| super::prompts::SMART_ID.to_string()),
         dictionary: cfg.dictionary.clone(),
         profile: cfg.profile.clone(),
@@ -85,7 +91,9 @@ pub fn from_local(settings: &AppSettings, cfg: &AtypeConfig) -> SharedConfig {
 }
 
 /// Apply a shared config onto the local state. Built-in prompts missing from
-/// the file are added back; an unknown command prompt falls back to 萬用口令.
+/// the file are added back. The Mac's selection follows the file only when the
+/// shared command prompt changed or the selected prompt is gone; an unknown
+/// command prompt falls back to 萬用口令.
 pub fn apply(shared: &SharedConfig, settings: &mut AppSettings, cfg: &mut AtypeConfig) {
     if !shared.prompts.is_empty() {
         settings.post_process_prompts = shared
@@ -99,16 +107,21 @@ pub fn apply(shared: &SharedConfig, settings: &mut AppSettings, cfg: &mut AtypeC
             .collect();
     }
     super::prompts::add_missing(&mut settings.post_process_prompts);
-    let id = if settings
-        .post_process_prompts
-        .iter()
-        .any(|p| p.id == shared.command_prompt_id)
-    {
-        shared.command_prompt_id.clone()
-    } else {
-        super::prompts::SMART_ID.to_string()
-    };
-    settings.post_process_selected_prompt_id = Some(id);
+    let exists = |id: &str| settings.post_process_prompts.iter().any(|p| p.id == id);
+    let changed = cfg.shared_command_prompt_id.as_ref() != Some(&shared.command_prompt_id);
+    let selected_gone = !settings
+        .post_process_selected_prompt_id
+        .as_deref()
+        .is_some_and(exists);
+    if changed || selected_gone {
+        let id = if exists(&shared.command_prompt_id) {
+            shared.command_prompt_id.clone()
+        } else {
+            super::prompts::SMART_ID.to_string()
+        };
+        settings.post_process_selected_prompt_id = Some(id);
+    }
+    cfg.shared_command_prompt_id = Some(shared.command_prompt_id.clone());
     cfg.dictionary = dictionary::sanitize(shared.dictionary.clone());
     cfg.profile = shared.profile.clone();
 }
@@ -124,8 +137,17 @@ fn read(path: &PathBuf) -> Option<SharedConfig> {
     }
 }
 
+/// The settings page picked a command prompt: share it with the iPhone.
+pub fn choose(app: &AppHandle, id: &str) {
+    let mut cfg = config::load(app);
+    cfg.shared_command_prompt_id = Some(id.to_string());
+    config::save(app, &cfg);
+    push(app);
+}
+
 /// Write the local state to the shared file and remember the timestamp.
 pub fn push(app: &AppHandle) {
+    crate::tray::update_tray_menu(app);
     let mut cfg = config::load(app);
     let Some(path) = file_path(app, &cfg) else {
         return;
@@ -146,6 +168,7 @@ pub fn push(app: &AppHandle) {
         return;
     }
     cfg.shared_synced_at = Some(now);
+    cfg.shared_command_prompt_id = Some(shared.command_prompt_id);
     config::save(app, &cfg);
 }
 
@@ -168,10 +191,19 @@ pub fn sync(app: &AppHandle) -> bool {
         return false;
     }
     let mut settings = get_settings(app);
+    let selected = settings.post_process_selected_prompt_id.clone();
     apply(&shared, &mut settings, &mut cfg);
+    let selection_changed = settings.post_process_selected_prompt_id != selected;
     write_settings(app, settings);
     cfg.shared_synced_at = shared.updated_at.clone();
     config::save(app, &cfg);
+    if selection_changed {
+        let _ = app.emit(
+            "settings-changed",
+            serde_json::json!({ "setting": "post_process_selected_prompt_id" }),
+        );
+    }
+    crate::tray::update_tray_menu(app);
     info!(
         "Atype shared: applied {} from {}",
         FILE_NAME,
@@ -204,6 +236,57 @@ mod tests {
             s2.post_process_selected_prompt_id.as_deref(),
             Some(super::super::prompts::SMART_ID)
         );
+    }
+
+    fn synced_on_smart() -> (AppSettings, AtypeConfig, SharedConfig) {
+        let mut settings = crate::settings::get_default_settings();
+        super::super::prompts::add_missing(&mut settings.post_process_prompts);
+        settings.post_process_selected_prompt_id = Some(super::super::prompts::SMART_ID.into());
+        let mut cfg = AtypeConfig::default();
+        let shared = from_local(&settings, &cfg);
+        apply(&shared, &mut settings, &mut cfg);
+        (settings, cfg, shared)
+    }
+
+    #[test]
+    fn an_iphone_edit_keeps_the_macs_rotated_style() {
+        use super::super::prompts::EMAIL_ID;
+        let (mut settings, mut cfg, mut shared) = synced_on_smart();
+        crate::atype::style::select_on_this_mac(&mut settings, &mut cfg, EMAIL_ID);
+
+        shared.profile = "edited on the iPhone".into();
+        apply(&shared, &mut settings, &mut cfg);
+        assert_eq!(
+            settings.post_process_selected_prompt_id.as_deref(),
+            Some(EMAIL_ID)
+        );
+        assert_eq!(cfg.profile, "edited on the iPhone");
+
+        // A new choice on the iPhone still arrives.
+        shared.command_prompt_id = "default_improve_transcriptions".into();
+        apply(&shared, &mut settings, &mut cfg);
+        assert_eq!(
+            settings.post_process_selected_prompt_id.as_deref(),
+            Some("default_improve_transcriptions")
+        );
+        assert_eq!(
+            cfg.shared_command_prompt_id.as_deref(),
+            Some("default_improve_transcriptions")
+        );
+    }
+
+    #[test]
+    fn a_mac_push_does_not_send_the_rotated_style() {
+        use super::super::prompts::{EMAIL_ID, SMART_ID};
+        let (mut settings, mut cfg, _) = synced_on_smart();
+        crate::atype::style::select_on_this_mac(&mut settings, &mut cfg, EMAIL_ID);
+        assert_eq!(from_local(&settings, &cfg).command_prompt_id, SMART_ID);
+
+        // Before the first sync the pre-rotation choice is remembered.
+        let mut fresh = AtypeConfig::default();
+        settings.post_process_selected_prompt_id = Some(SMART_ID.into());
+        crate::atype::style::select_on_this_mac(&mut settings, &mut fresh, EMAIL_ID);
+        assert_eq!(from_local(&settings, &fresh).command_prompt_id, SMART_ID);
     }
 
     #[test]

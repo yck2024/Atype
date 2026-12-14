@@ -7,6 +7,7 @@
     "model": "Model",
     "quit": "Quit",
     "cancel": "Cancel",
+    "aiStyle": "AI Style: {name}",
     "secureInputWarning": "⚠ Shortcuts blocked by Secure Input"
   },
   "sidebar": {
@@ -182,6 +183,10 @@
           "transcribe_with_post_process": {
             "name": "AI command hotkey",
             "description": "Dictate content or an outline; the AI writes it in the format of the prompt selected on this page (default: smart command) such as an email, chat reply or meeting notes. If it is the main hotkey plus one key (e.g. ←), you can start with the main hotkey and add that key to upgrade to AI"
+          },
+          "cycle_ai_style": {
+            "name": "Switch AI style",
+            "description": "Steps through the AI styles the AI command hotkey uses (the list under Prompts). The style stays until you press it again; presses while recording are ignored."
           }
         },
         "errors": {
@@ -306,6 +311,16 @@
         "use": "Use this one",
         "cancel": "Cancel",
         "delete": "Delete"
+      },
+      "styleRotation": {
+        "title": "Shift+F2 rotation",
+        "description": "The styles the switch hotkey steps through, in order (up to {{max}}). Only on this Mac; the iPhone keeps its own choice.",
+        "add": "Add a style…",
+        "full": "Up to {{max}} styles",
+        "moveUp": "Move up",
+        "moveDown": "Move down",
+        "remove": "Remove",
+        "saveFailed": "Could not save the rotation: {{error}}"
       }
     },
     "models": {
@@ -549,8 +564,8 @@
       "prompts": {
         "title": "Prompt",
         "selectedPrompt": {
-          "title": "AI command prompt",
-          "description": "Used by the AI command hotkey; the default smart command picks the format from your first words (reply, bullets, meeting notes...). The main hotkey always uses the cleanup prompt. Use ${output} in the prompt text to reference the transcription"
+          "title": "Current AI style",
+          "description": "The prompt the AI command hotkey uses now. Shift+F2 switches it between the styles in the rotation below; the default smart command picks the format from your first words (reply, bullets, meeting notes...). The main hotkey always uses the cleanup prompt. Use ${output} in the prompt text to reference the transcription"
         },
         "noPrompts": "No prompts available",
         "selectPrompt": "Select a prompt",
@@ -809,7 +824,9 @@
   "overlay": {
     "transcribing": "Transcribing...",
     "processing": "AI polishing…",
-    "composing": "AI composing…"
+    "composing": "AI composing…",
+    "style": "AI style: {{name}}",
+    "styleCount": " ({{position}}/{{total}})"
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}} may be blocking 1 shortcut",

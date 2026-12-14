@@ -15,6 +15,7 @@ use crate::settings::LLMPrompt;
 
 pub const CLEANUP_ID: &str = "default_improve_transcriptions";
 pub const SMART_ID: &str = "atype_smart";
+pub const EMAIL_ID: &str = "atype_email";
 
 const HEAD: &str = "<transcript>\n${output}\n</transcript>\n\n";
 
@@ -163,7 +164,7 @@ pub fn presets() -> Vec<LLMPrompt> {
     vec![
         prompt(CLEANUP_ID, "整理口語（zh-TW）", format!("{HEAD}{CLEANUP}")),
         prompt(SMART_ID, "萬用口令（開頭說格式）", compose(SMART)),
-        prompt("atype_email", "正式信件／回信", compose(EMAIL)),
+        prompt(EMAIL_ID, "正式信件／回信", compose(EMAIL)),
         prompt(
             "atype_chat_reply",
             "訊息回覆（LINE／Slack）",

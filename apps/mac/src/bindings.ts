@@ -964,6 +964,26 @@ async openBrainDir() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async getStyleRotation() : Promise<Result<StyleRotationView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_style_rotation") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Save the Shift+F2 rotation: known prompts only, no duplicates, 1 to
+ * `MAX_ROTATION` entries. Mac only; not pushed to the iPhone.
+ */
+async setStyleRotation(ids: string[]) : Promise<Result<StyleRotationView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_style_rotation", { ids }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Run the dictionary and the deterministic Chinese layer on `text` (the
  * "試試看" box), the same local steps a dictation gets without the LLM.
@@ -1109,7 +1129,18 @@ profile: string;
  * `updated_at` of the shared file (atype-shared.json) last applied or
  * written. Managed by the app.
  */
-shared_synced_at: string | null }
+shared_synced_at: string | null; 
+/**
+ * The `command_prompt_id` of the shared file, kept apart from this Mac's
+ * selection, which Shift+F2 changes. Managed by the app.
+ */
+shared_command_prompt_id: string | null; 
+/**
+ * Prompt ids Shift+F2 steps through, in order (at most
+ * `style::MAX_ROTATION`). Mac only; not shared with the iPhone. Edited
+ * with `set_style_rotation`, not `set_atype_config`.
+ */
+style_rotation: string[] }
 /**
  * [`AtypeConfig`] plus the folder the second brain actually writes to.
  */
@@ -1292,6 +1323,14 @@ export type StreamTextEvent = { committed: string; tentative: string }
  * Semantic kind of "working" phase, used to localize the spinner label.
  */
 export type StreamWorkKind = "transcribing" | "polishing"
+/**
+ * The Shift+F2 rotation as the settings page edits it.
+ */
+export type StyleRotationView = { 
+/**
+ * Usable prompt ids, in order (deleted prompts left out).
+ */
+ids: string[]; max: number }
 /**
  * UI appearance mode. `System` follows the OS `prefers-color-scheme`; `Light`
  * and `Dark` force one of the two palettes Handy already ships.
