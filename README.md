@@ -10,7 +10,7 @@
 
 只支援 Apple 晶片（M1 以後）的 Mac。LLM 整理可用 Gemini API key，或透過 CLIProxyAPI 使用已登入的供應商。
 
-- **下載編好的 App**：到 [Releases](https://github.com/yck2024/Atype/releases/latest) 下載 zip，把 `Atype.app` 拖進「應用程式」。App 沒有經過 Apple 公證，第一次打開會被擋，要到「系統設定 → 隱私權與安全性」按「仍要打開」。
+- **下載編好的 App**：到 [Releases](https://github.com/yck2024/Atype/releases/latest) 下載 zip，解壓縮，把 `Atype.app` 拖進「應用程式」再打開。App 已簽章並通過 Apple 公證，第一次打開時如果 macOS 提示這是從網路下載的 App，按「打開」就好。
 - **自己編**：需要 Xcode Command Line Tools、Rust、bun、cmake，第一次約 5 到 10 分鐘。
 
 ```bash
@@ -20,7 +20,7 @@ bun install
 bun run app:install      # 編譯並安裝到「應用程式」
 ```
 
-兩種方式的詳細步驟、被擋時怎麼打開、第一次設定（下載模型、設定 LLM、給權限）與每天的用法，都在 [`apps/mac/README.md`](apps/mac/README.md)。
+兩種方式的詳細步驟、第一次設定（下載模型、設定 LLM、給權限）與每天的用法，都在 [`apps/mac/README.md`](apps/mac/README.md)。
 
 ## iPhone
 
