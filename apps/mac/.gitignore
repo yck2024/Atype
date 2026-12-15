@@ -45,3 +45,9 @@ result
 
 # Python bytecode (scripts/)
 __pycache__/
+
+# Release packages (scripts/package-mac.sh)
+/Atype-*-macos-arm64.zip
+/Atype-*-macos-arm64.app.tar.gz
+/Atype-*-macos-arm64.app.tar.gz.sig
+/latest.json

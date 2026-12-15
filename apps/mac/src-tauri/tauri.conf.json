@@ -42,5 +42,13 @@
       "signingIdentity": "-",
       "entitlements": "Entitlements.plist"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENDMTE0RDA2OEZFQjNDNzYKUldSMlBPdVBCazBSekZQQm5aM1Fvdm01U3hwZU10dTcwMGFMckZBd0lLcTVtNEk3UmVYWTh3TWQK",
+      "endpoints": [
+        "https://github.com/yck2024/Atype/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

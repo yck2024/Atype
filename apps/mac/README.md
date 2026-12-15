@@ -10,7 +10,7 @@
 
 1. 到 [Releases](https://github.com/yck2024/Atype/releases/latest) 下載 `Atype-<版本>-macos-arm64.zip`，解壓縮，把 `Atype.app` 拖進「應用程式」。
 2. 打開 Atype。下載的 App 已用開發者的 Developer ID 簽章並通過 Apple 公證；第一次打開時如果 macOS 提示這是從網路下載的 App，按 **「打開」** 就好。
-3. 更新：下載新版本，覆蓋 `/Applications/Atype.app`，輔助使用權限通常會保留（見下面「輔助使用權限」）。
+3. 更新：Atype 會自己檢查新版本（打開後與大約每天一次，錄音中不會打擾）。有新版會跳出「有新版 Atype X.Y.Z」，按 **「立即更新」** 就會下載、驗證簽章、換掉 App 並重新啟動；按「稍後」隔天會再問。也可以從選單列圖示選「檢查更新...」。輔助使用權限通常會保留（見下面「輔助使用權限」）。0.3.5 以前的版本沒有這個功能，要手動下載一次新版覆蓋 `/Applications/Atype.app`。
 
 ### 方式二：自己從原始碼編
 
@@ -23,9 +23,9 @@ bun install
 bun run app:install    # 編譯 release 版，裝到 /Applications/Atype.app 並啟動
 ```
 
-更新：`git pull` 後再跑一次 `bun run app:install`。
+更新：`git pull` 後再跑一次 `bun run app:install`。自己編的 App 也會收到新版提示；按「立即更新」會換成下載版（Developer ID 簽章），換完要照下面的方式重新加一次輔助使用權限。開發時（`bun run tauri dev`）不檢查更新。
 
-只想打包成 zip（不安裝、不動 `/Applications`）：`bun run app:package`，會在 `apps/mac/` 產生 `Atype-<版本>-macos-arm64.zip`。
+只想打包（不安裝、不動 `/Applications`）：`bun run app:package`，會在 `apps/mac/` 產生 `Atype-<版本>-macos-arm64.zip`；找得到更新簽章金鑰時還會產生 App 內更新用的檔案（見「發佈新版本」）。
 
 ### 輔助使用權限（兩種方式都要）
 
@@ -135,11 +135,49 @@ bun run app:install
 | `defaults.rs`     | 一次性把 Atype 的偏好套到既有設定（後處理開、繁體、歷史 300 筆）                                                                                                                                                                                                         |
 | `style.rs`        | Shift + F2 輪播 AI 風格：下一個風格、跳過已刪的提示詞、小標籤與選單列清單                                                                                                                                                                                                |
 | `app_style.rs`    | 每個 App 記住 AI 風格：只讀前景 App 的 bundle id，記在 `atype.json`                                                                                                                                                                                                      |
+| `update.rs`       | App 內更新：打開後與每天檢查 GitHub release 的 `latest.json`，錄音與轉錄結束後才跳「立即更新／稍後」，下載、驗證簽章、換掉 App 後重新啟動                                                                                                                                |
 | `mod.rs`          | 中文模型清單與推薦順序、主熱鍵是否走 LLM                                                                                                                                                                                                                                 |
 
-掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽、`lib.rs` 的初始化與 `--polish` 指令、`settings.rs` 的預設值。
+掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽、`lib.rs` 的初始化、`--polish` 指令、更新外掛與選單的「檢查更新...」、`settings.rs` 的預設值。
 
-相對 Handy 移除的：24 個介面語言（只留英文與繁中）、Windows / Linux 打包、自動更新與選單裡的「檢查更新」、新版本說明彈窗、捐款按鈕、上游 CI 與開發文件。不定期跟上游同步，需要時挑單一修正搬過來。
+相對 Handy 移除的：24 個介面語言（只留英文與繁中）、Windows / Linux 打包、Handy 的更新畫面（改成 `update.rs` 的原生提示，更新來源是本專案的 GitHub release）、新版本說明彈窗、捐款按鈕、上游 CI 與開發文件。不定期跟上游同步，需要時挑單一修正搬過來。
+
+## 發佈新版本
+
+App 內更新用 Tauri 的 updater：App 讀 `https://github.com/yck2024/Atype/releases/latest/download/latest.json`，版本比自己新就提示，下載 `latest.json` 指到的 `.app.tar.gz`，用 `tauri.conf.json` 裡的公鑰驗證簽章後換掉 App。所以每個 release 都要附上 `latest.json` 與簽過的更新檔，已安裝的 App 才看得到新版。
+
+1. 改版本號：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`（與 `Cargo.lock`）。
+2. 在 `apps/mac` 打包，用 Developer ID 簽章並公證：
+
+   ```bash
+   APPLE_SIGNING_IDENTITY="Developer ID Application: …" \
+   APPLE_API_KEY=… APPLE_API_ISSUER=… APPLE_API_KEY_PATH=…/AuthKey_….p8 \
+   RELEASE_NOTES_FILE=/path/to/notes.md \
+   bun run app:package
+   ```
+
+   - 公證：有 `APPLE_API_*`（或 `APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID`）時 Tauri 在編譯時公證並 staple；也可以改給 `NOTARY_PROFILE`（`xcrun notarytool store-credentials` 存的 keychain profile），由腳本公證並 staple。兩種都在做 zip 與更新檔之前完成。
+   - 更新簽章：腳本從同步的 Google 雲端硬碟 `My Drive/app-signing-keys/Atype/` 讀 `atype-updater.key` 與 `atype-updater.key.password`（`ATYPE_UPDATER_KEY_DIR` 可換資料夾）。金鑰與密碼只放在那裡，不進 repo、不印出來。
+   - `RELEASE_NOTES_FILE` 寫進 `latest.json` 的 `notes`，沒給就是「Atype <版本>」。
+   - 輸出最後不能有 `WARNING`（沒公證，或找不到更新金鑰）。
+
+3. 腳本在 `apps/mac/` 產生四個檔案：
+   - `Atype-<版本>-macos-arm64.zip`：第一次安裝用的下載檔
+   - `Atype-<版本>-macos-arm64.app.tar.gz`：更新檔
+   - `Atype-<版本>-macos-arm64.app.tar.gz.sig`：更新檔的簽章
+   - `latest.json`：更新資訊（版本、說明、簽章、`releases/download/v<版本>/` 下的更新檔網址）
+4. 建 GitHub release：tag 一定是 `v<版本>`（`latest.json` 裡的網址用這個 tag），四個檔案都附上，直接發佈成正式版（不是 draft 或 pre-release，`releases/latest` 只指向最新的正式版）：
+
+   ```bash
+   V=0.3.6
+   gh release create "v$V" --title "Atype $V (Mac, Apple silicon)" --notes-file /path/to/notes.md \
+     "Atype-$V-macos-arm64.zip" "Atype-$V-macos-arm64.app.tar.gz" \
+     "Atype-$V-macos-arm64.app.tar.gz.sig" latest.json
+   ```
+
+5. 確認：`curl -sL https://github.com/yck2024/Atype/releases/latest/download/latest.json` 看到新版本號；在舊版 App 從選單列選「檢查更新...」會跳出新版提示。
+
+更新簽章金鑰遺失或外流時，要產生新的金鑰對、換掉 `tauri.conf.json` 的 `plugins.updater.pubkey`，已安裝的 App 要手動安裝一次新版才收得到之後的更新。
 
 ## 開發與測試
 

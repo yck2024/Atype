@@ -8,7 +8,16 @@
     "quit": "結束",
     "cancel": "取消",
     "aiStyle": "AI 風格：{name}",
-    "secureInputWarning": "⚠ 快捷鍵被 Secure Input 阻擋"
+    "secureInputWarning": "⚠ 快捷鍵被 Secure Input 阻擋",
+    "updateAvailableTitle": "有新版 Atype {version}",
+    "updateAvailableMessage": "目前是 {current}。按「立即更新」會下載新版並重新啟動 Atype。",
+    "updateNow": "立即更新",
+    "updateLater": "稍後",
+    "updateUpToDate": "Atype {current} 已是最新版本。",
+    "updateCheckFailed": "無法檢查更新：{error}",
+    "updateFailed": "無法安裝更新：{error}",
+    "updateDevBuild": "開發版不檢查更新，只有安裝的 Atype.app 會檢查。",
+    "updateOk": "好"
   },
   "sidebar": {
     "general": "一般",
