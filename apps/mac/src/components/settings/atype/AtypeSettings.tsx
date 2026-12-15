@@ -39,6 +39,8 @@ const toConfig = (view: AtypeConfigView): AtypeConfig => ({
   shared_command_prompt_id: null,
   // Edited with setStyleRotation; the backend keeps the stored value.
   style_rotation: [],
+  // Edited with setLivePreview; the backend keeps the stored value.
+  live_preview: true,
 });
 
 const errorText = (error: unknown) =>

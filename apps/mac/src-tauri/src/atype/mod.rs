@@ -10,6 +10,8 @@
 //! - `--polish TEXT` on the CLI → [`zh_post::polish`]
 //! - Keyboard backends → [`hotkey`] (macOS F1/F2 compatibility)
 //! - Shift+F2 AI style rotation → [`style`]
+//! - `actions::TranscribeAction::start` → [`live_preview_enabled`] (words on
+//!   the Live card while recording, see [`live_preview`])
 
 pub mod brain;
 pub mod commands;
@@ -17,6 +19,7 @@ pub mod config;
 pub mod defaults;
 pub mod dictionary;
 pub mod hotkey;
+pub mod live_preview;
 pub mod prompts;
 pub mod shared;
 pub mod style;
@@ -28,6 +31,13 @@ use tauri::AppHandle;
 /// Whether the plain "transcribe" hotkey should also run LLM post-processing.
 pub fn main_hotkey_polishes(app: &AppHandle) -> bool {
     crate::settings::get_settings(app).post_process_enabled && config::load(app).llm_on_main_hotkey
+}
+
+/// Whether the live preview is turned on in `atype.json`.
+pub fn live_preview_enabled(app: &AppHandle) -> bool {
+    config::update(app, |cfg| cfg.live_preview)
+        .inspect_err(|e| log::warn!("{e}"))
+        .unwrap_or(false)
 }
 
 /// Name fragments of models that cannot clean up text over a plain chat

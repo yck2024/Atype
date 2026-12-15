@@ -985,6 +985,25 @@ async setStyleRotation(ids: string[]) : Promise<Result<StyleRotationView, string
 }
 },
 /**
+ * Whether the Live recording card shows the words while recording.
+ */
+async getLivePreview() : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_live_preview") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setLivePreview(enabled: boolean) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_live_preview", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Run the dictionary and the deterministic Chinese layer on `text` (the
  * "試試看" box), the same local steps a dictation gets without the LLM.
  */
@@ -1140,7 +1159,14 @@ shared_command_prompt_id: string | null;
  * `style::MAX_ROTATION`). Mac only; not shared with the iPhone. Edited
  * with `set_style_rotation`, not `set_atype_config`.
  */
-style_rotation: string[] }
+style_rotation: string[]; 
+/**
+ * While recording, show the words recognised so far on the Live
+ * recording card, for models that do not stream (see
+ * `atype::live_preview`). Mac only. Edited with `set_live_preview`, not
+ * `set_atype_config`.
+ */
+live_preview: boolean }
 /**
  * [`AtypeConfig`] plus the folder the second brain actually writes to.
  */

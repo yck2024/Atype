@@ -18,7 +18,8 @@ use crate::settings::{get_settings, write_settings, AppSettings, LLMPrompt};
 use chrono::{DateTime, SecondsFormat, Utc};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
 pub const FILE_NAME: &str = "atype-shared.json";
@@ -126,34 +127,52 @@ pub fn apply(shared: &SharedConfig, settings: &mut AppSettings, cfg: &mut AtypeC
     cfg.profile = shared.profile.clone();
 }
 
-fn read(path: &PathBuf) -> Option<SharedConfig> {
-    let text = std::fs::read_to_string(path).ok()?;
-    match serde_json::from_str(&text) {
-        Ok(c) => Some(c),
-        Err(e) => {
-            warn!("Atype shared: {} is not valid: {}", path.display(), e);
-            None
-        }
+fn read(path: &Path) -> io::Result<Option<SharedConfig>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(io::Error::other),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
 /// The settings page picked a command prompt: share it with the iPhone.
 pub fn choose(app: &AppHandle, id: &str) {
-    let mut cfg = config::load(app);
-    cfg.shared_command_prompt_id = Some(id.to_string());
-    config::save(app, &cfg);
-    push(app);
+    match config::update(app, |cfg| {
+        cfg.shared_command_prompt_id = Some(id.to_string())
+    }) {
+        Ok(()) => push(app),
+        Err(e) => warn!("{e}"),
+    }
 }
 
 /// Write the local state to the shared file and remember the timestamp.
 pub fn push(app: &AppHandle) {
     crate::tray::update_tray_menu(app);
-    let mut cfg = config::load(app);
-    let Some(path) = file_path(app, &cfg) else {
+    let snapshot = config::load(app);
+    let Some(path) = file_path(app, &snapshot) else {
         return;
     };
+    // Write in place (not temp file + rename): iCloud Drive reliably picks up
+    // an in-place change, while a renamed-over file did not reach the iPhone.
+    publish(app, &snapshot, &path, |path, text| {
+        std::fs::write(path, text)
+    });
+}
+
+fn create_new(path: &Path, text: String) -> io::Result<()> {
+    std::fs::File::create_new(path)?.write_all(text.as_bytes())
+}
+
+fn publish(
+    app: &AppHandle,
+    snapshot: &AtypeConfig,
+    path: &Path,
+    write: impl FnOnce(&Path, String) -> io::Result<()>,
+) {
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    let mut shared = from_local(&get_settings(app), &cfg);
+    let mut shared = from_local(&get_settings(app), snapshot);
     shared.updated_at = Some(now.clone());
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -161,42 +180,49 @@ pub fn push(app: &AppHandle) {
     let Ok(text) = serde_json::to_string_pretty(&shared) else {
         return;
     };
-    // Write in place (not temp file + rename): iCloud Drive reliably picks up
-    // an in-place change, while a renamed-over file did not reach the iPhone.
-    if let Err(e) = std::fs::write(&path, text + "\n") {
+    if let Err(e) = write(path, text + "\n") {
         warn!("Atype shared: could not write {}: {}", path.display(), e);
         return;
     }
-    cfg.shared_synced_at = Some(now);
-    cfg.shared_command_prompt_id = Some(shared.command_prompt_id);
-    config::save(app, &cfg);
+    if let Err(e) = config::update(app, |cfg| {
+        if cfg.brain_dir == snapshot.brain_dir
+            && cfg.shared_synced_at == snapshot.shared_synced_at
+            && cfg.shared_command_prompt_id == snapshot.shared_command_prompt_id
+        {
+            cfg.shared_synced_at = Some(now);
+            cfg.shared_command_prompt_id = Some(shared.command_prompt_id);
+        }
+    }) {
+        warn!("{e}");
+    }
 }
 
 /// Pull a newer shared file, or create it when missing. Returns whether the
 /// local state changed.
 pub fn sync(app: &AppHandle) -> bool {
-    let mut cfg = config::load(app);
-    let Some(path) = file_path(app, &cfg) else {
+    let snapshot = config::load(app);
+    let (Some(local), Some(path)) = (config::path(app), file_path(app, &snapshot)) else {
         return false;
     };
-    let Some(shared) = read(&path) else {
-        if !path.exists() {
-            push(app);
+    let selection_changed = match pull(
+        &local,
+        &path,
+        snapshot.brain_dir.as_deref(),
+        read,
+        || get_settings(app),
+        |settings| write_settings(app, settings),
+    ) {
+        Ok(Pull::Applied(changed)) => changed,
+        Ok(Pull::Missing) => {
+            publish(app, &snapshot, &path, create_new);
+            return false;
         }
-        return false;
+        Ok(Pull::Unchanged) => return false,
+        Err(e) => {
+            warn!("{e}");
+            return false;
+        }
     };
-    let theirs = parse(shared.updated_at.as_deref());
-    let ours = parse(cfg.shared_synced_at.as_deref());
-    if theirs.is_none() || theirs <= ours {
-        return false;
-    }
-    let mut settings = get_settings(app);
-    let selected = settings.post_process_selected_prompt_id.clone();
-    apply(&shared, &mut settings, &mut cfg);
-    let selection_changed = settings.post_process_selected_prompt_id != selected;
-    write_settings(app, settings);
-    cfg.shared_synced_at = shared.updated_at.clone();
-    config::save(app, &cfg);
     if selection_changed {
         let _ = app.emit(
             "settings-changed",
@@ -212,9 +238,119 @@ pub fn sync(app: &AppHandle) -> bool {
     true
 }
 
+enum Pull {
+    Missing,
+    Unchanged,
+    Applied(bool),
+}
+
+fn pull(
+    local: &Path,
+    path: &Path,
+    brain_dir: Option<&str>,
+    read_shared: impl FnOnce(&Path) -> io::Result<Option<SharedConfig>>,
+    load_settings: impl FnOnce() -> AppSettings,
+    save_settings: impl FnOnce(AppSettings),
+) -> Result<Pull, String> {
+    let Some(shared) =
+        read_shared(path).map_err(|e| format!("Atype shared: {}: {e}", path.display()))?
+    else {
+        return Ok(Pull::Missing);
+    };
+    let theirs = parse(shared.updated_at.as_deref());
+    config::update_path(local, |cfg| {
+        let ours = parse(cfg.shared_synced_at.as_deref());
+        if cfg.brain_dir.as_deref() != brain_dir || theirs.is_none() || theirs <= ours {
+            return Pull::Unchanged;
+        }
+        let mut settings = load_settings();
+        let selected = settings.post_process_selected_prompt_id.clone();
+        apply(&shared, &mut settings, cfg);
+        let selection_changed = settings.post_process_selected_prompt_id != selected;
+        save_settings(settings);
+        cfg.shared_synced_at = shared.updated_at;
+        Pull::Applied(selection_changed)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_preview_toggle_can_save_during_a_shared_pull() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let local = dir.path().join(config::FILE_NAME);
+        let remote = dir.path().join(FILE_NAME);
+        let shared = SharedConfig {
+            updated_at: Some("2026-12-15T00:00:00Z".into()),
+            profile: "從 iPhone 同步".into(),
+            dictionary: vec![DictEntry {
+                term: "iCloud".into(),
+                aliases: vec![],
+            }],
+            ..SharedConfig::default()
+        };
+        std::fs::write(&remote, serde_json::to_vec(&shared).unwrap()).unwrap();
+        std::thread::scope(|scope| {
+            let (start, started) = mpsc::channel();
+            let (release, released) = mpsc::channel();
+            let local = &local;
+            let remote = &remote;
+            let syncing = scope.spawn(move || {
+                pull(
+                    local,
+                    remote,
+                    None,
+                    |path| {
+                        start.send(()).unwrap();
+                        released.recv().unwrap();
+                        read(path)
+                    },
+                    crate::settings::get_default_settings,
+                    |_| {},
+                )
+            });
+            started.recv().unwrap();
+            let (saved, done) = mpsc::channel();
+            scope.spawn(move || {
+                saved
+                    .send(config::update_path(local, |cfg| cfg.live_preview = false))
+                    .unwrap()
+            });
+            let result = done.recv_timeout(Duration::from_secs(2));
+            release.send(()).unwrap();
+            result.unwrap().unwrap();
+            assert!(matches!(syncing.join().unwrap().unwrap(), Pull::Applied(_)));
+        });
+        let saved: AtypeConfig = serde_json::from_slice(&std::fs::read(&local).unwrap()).unwrap();
+        assert!(!saved.live_preview);
+        assert_eq!(saved.profile, shared.profile);
+        assert_eq!(saved.dictionary, shared.dictionary);
+    }
+
+    #[test]
+    fn a_shared_file_that_arrives_after_the_missing_check_is_kept() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let local = dir.path().join(config::FILE_NAME);
+        let remote = dir.path().join(FILE_NAME);
+        let pulled = pull(
+            &local,
+            &remote,
+            None,
+            read,
+            crate::settings::get_default_settings,
+            |_| {},
+        );
+        assert!(matches!(pulled, Ok(Pull::Missing)));
+
+        std::fs::write(&remote, "from the iPhone").unwrap();
+        assert!(create_new(&remote, "from this Mac".into()).is_err());
+        assert_eq!(std::fs::read_to_string(&remote).unwrap(), "from the iPhone");
+    }
 
     #[test]
     fn local_round_trips_through_shared() {

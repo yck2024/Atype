@@ -11,6 +11,7 @@ use crate::settings::{
     DEFAULT_PROMPT_ID,
 };
 use log::info;
+use std::path::Path;
 use tauri::AppHandle;
 
 pub const VERSION: u32 = 8;
@@ -130,17 +131,39 @@ pub fn setup_done(s: &AppSettings) -> bool {
 }
 
 pub fn apply_once(app: &AppHandle) {
-    let mut cfg = config::load(app);
-    let mut settings = get_settings(app);
-    let (applied, moved_shortcut) = apply_pending(&mut settings, cfg.defaults_version);
-    if moved_shortcut || applied != cfg.defaults_version {
-        write_settings(app, settings);
+    let Some(path) = config::path(app) else {
+        log::warn!("Atype: could not resolve settings path");
+        return;
+    };
+    let result = apply_at(
+        &path,
+        || get_settings(app),
+        |settings| write_settings(app, settings),
+    );
+    if let Err(e) = result {
+        log::warn!("{e}");
     }
-    if applied != cfg.defaults_version {
+}
+
+fn apply_at(
+    path: &Path,
+    load_settings: impl FnOnce() -> AppSettings,
+    save_settings: impl FnOnce(AppSettings),
+) -> Result<(), String> {
+    let advanced = config::update_path(path, |cfg| {
+        let mut settings = load_settings();
+        let (applied, moved_shortcut) = apply_pending(&mut settings, cfg.defaults_version);
+        let advanced = applied != cfg.defaults_version;
+        if advanced || moved_shortcut {
+            save_settings(settings);
+        }
         cfg.defaults_version = applied;
-        config::save(app, &cfg);
+        advanced.then_some(applied)
+    })?;
+    if let Some(applied) = advanced {
         info!("Atype: applied one-time defaults up to v{}", applied);
     }
+    Ok(())
 }
 
 fn apply_pending(settings: &mut AppSettings, mut applied: u32) -> (u32, bool) {
@@ -181,6 +204,26 @@ fn apply_pending(settings: &mut AppSettings, mut applied: u32) -> (u32, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handy_settings_are_written_before_the_version_is_saved() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let path = dir.path().join(config::FILE_NAME);
+        std::fs::write(&path, r#"{"defaults_version":0}"#).unwrap();
+        let saved_version = || {
+            let text = std::fs::read(&path).unwrap();
+            serde_json::from_slice::<config::AtypeConfig>(&text)
+                .unwrap()
+                .defaults_version
+        };
+        let mut version_at_write = None;
+        apply_at(&path, crate::settings::get_default_settings, |_| {
+            version_at_write = Some(saved_version())
+        })
+        .unwrap();
+        assert_eq!(version_at_write, Some(0));
+        assert_eq!(saved_version(), 1);
+    }
 
     #[test]
     fn v1_sets_atype_choices_and_never_shrinks_history() {

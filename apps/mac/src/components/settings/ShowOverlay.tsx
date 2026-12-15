@@ -4,6 +4,7 @@ import { Dropdown } from "../ui/Dropdown";
 import { SettingContainer } from "../ui/SettingContainer";
 import { useSettings } from "../../hooks/useSettings";
 import type { OverlayPosition, OverlayStyle } from "@/bindings";
+import { LivePreviewToggle } from "./atype/LivePreviewToggle";
 
 interface ShowOverlayProps {
   descriptionMode?: "inline" | "tooltip";
@@ -65,6 +66,13 @@ export const ShowOverlay: React.FC<ShowOverlayProps> = React.memo(
             disabled={isUpdating("overlay_style")}
           />
         </SettingContainer>
+
+        {selectedStyle === "live" && (
+          <LivePreviewToggle
+            descriptionMode={descriptionMode}
+            grouped={grouped}
+          />
+        )}
 
         {selectedStyle !== "none" && (
           <SettingContainer

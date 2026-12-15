@@ -77,6 +77,7 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
     incoming.shared_synced_at = stored.shared_synced_at.clone();
     incoming.shared_command_prompt_id = stored.shared_command_prompt_id.clone();
     incoming.style_rotation = stored.style_rotation.clone();
+    incoming.live_preview = stored.live_preview;
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming
         .command_timeout_ms
@@ -94,11 +95,14 @@ pub fn get_atype_config(app: AppHandle) -> Result<AtypeConfigView, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn set_atype_config(app: AppHandle, config: AtypeConfig) -> Result<AtypeConfigView, String> {
-    let stored = config::load(&app);
-    let cfg = sanitize(config, &stored);
-    let dictionary_changed = cfg.dictionary != stored.dictionary || cfg.profile != stored.profile;
-    let brain_moved = cfg.brain_dir != stored.brain_dir;
-    config::save(&app, &cfg);
+    let (dictionary_changed, brain_moved) = config::update(&app, |stored| {
+        let cfg = sanitize(config, stored);
+        let dictionary_changed =
+            cfg.dictionary != stored.dictionary || cfg.profile != stored.profile;
+        let brain_moved = cfg.brain_dir != stored.brain_dir;
+        *stored = cfg;
+        (dictionary_changed, brain_moved)
+    })?;
     if brain_moved {
         // A different folder may already hold a newer shared file.
         super::shared::sync(&app);
@@ -137,11 +141,23 @@ pub fn get_style_rotation(app: AppHandle) -> Result<StyleRotationView, String> {
 pub fn set_style_rotation(app: AppHandle, ids: Vec<String>) -> Result<StyleRotationView, String> {
     let prompts = crate::settings::get_settings(&app).post_process_prompts;
     let rotation = super::style::sanitize(&ids, &prompts)?;
-    let mut cfg = config::load(&app);
-    cfg.style_rotation = rotation;
-    config::save(&app, &cfg);
+    config::update(&app, |cfg| cfg.style_rotation = rotation)?;
     super::style::rotation_saved(&app);
     Ok(rotation_view(&app))
+}
+
+/// Whether the Live recording card shows the words while recording.
+#[tauri::command]
+#[specta::specta]
+pub fn get_live_preview(app: AppHandle) -> Result<bool, String> {
+    config::update(&app, |cfg| cfg.live_preview)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_live_preview(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    config::update(&app, |cfg| cfg.live_preview = enabled)?;
+    Ok(enabled)
 }
 
 /// Open the second-brain folder in Finder, creating it first if needed.
@@ -381,6 +397,24 @@ mod tests {
         let cfg = sanitize(incoming, &stored);
         assert_eq!(cfg.llm_timeout_ms, LLM_TIMEOUT_MIN_MS);
         assert_eq!(cfg.brain_dir.as_deref(), Some("~/Notes/brain"));
+    }
+
+    #[test]
+    fn sanitize_keeps_the_stored_live_preview() {
+        // The settings page sends the whole config; the live preview toggle
+        // lives elsewhere and saves through set_live_preview.
+        let stored = AtypeConfig {
+            live_preview: false,
+            ..AtypeConfig::default()
+        };
+        let cfg = sanitize(AtypeConfig::default(), &stored);
+        assert!(!cfg.live_preview);
+    }
+
+    #[test]
+    fn live_preview_defaults_on_for_existing_files() {
+        let cfg: AtypeConfig = serde_json::from_str(r#"{"zh_post_enabled": true}"#).unwrap();
+        assert!(cfg.live_preview);
     }
 
     #[test]

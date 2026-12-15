@@ -21,8 +21,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_specta::Event;
 use transcribe_cpp::{
-    Backend, Feature, Model, ModelOptions, RunExtension, RunOptions, Session, StreamOptions, Task,
-    WhisperRunOptions,
+    Backend, CancelToken, Feature, Model, ModelOptions, RunExtension, RunOptions, Session,
+    StreamOptions, Task, WhisperRunOptions,
 };
 use transcribe_rs::{
     onnx::{
@@ -60,7 +60,7 @@ pub struct ModelStateEvent {
 
 /// Live transcription snapshot emitted to the overlay during a streaming run.
 /// `committed` is the append-only, flicker-free prefix; `tentative` is the
-/// volatile suffix the model may still rewrite.
+/// volatile suffix (including any leading separator) the model may still rewrite.
 #[derive(Clone, Debug, Serialize, Deserialize, Type, tauri_specta::Event)]
 pub struct StreamTextEvent {
     pub committed: String,
@@ -120,44 +120,109 @@ struct FinalizedStreamText {
 /// directly, so a frame with no stream pending costs a single relaxed atomic
 /// load — no Tauri state lookup, no mutex lock.
 pub struct StreamRouter {
-    /// Command channel to the active streaming worker, present from
-    /// `start_stream` until `finalize_stream`/`cancel_stream`.
-    tx: Mutex<Option<mpsc::Sender<StreamCmd>>>,
-    /// True while a stream is pending or active (channel is open). The audio
-    /// callback checks this first to avoid the mutex lock when no stream runs.
-    open: Arc<AtomicBool>,
+    route: Mutex<Option<StreamRoute>>,
+    next_id: AtomicU64,
+    open: AtomicBool,
+}
+
+struct StreamRoute {
+    id: u64,
+    tx: Option<mpsc::Sender<StreamCmd>>,
+    preview: Option<CancelToken>,
+    streaming: bool,
+}
+
+impl StreamRoute {
+    fn accepts_text(&self, id: u64, final_preview: bool) -> bool {
+        self.id == id
+            && match &self.preview {
+                Some(token) => token.is_cancelled() == final_preview,
+                None => !final_preview,
+            }
+    }
 }
 
 impl StreamRouter {
     fn new() -> Self {
         Self {
-            tx: Mutex::new(None),
-            open: Arc::new(AtomicBool::new(false)),
+            route: Mutex::new(None),
+            next_id: AtomicU64::new(1),
+            open: AtomicBool::new(false),
         }
     }
 
-    /// Open a fresh command channel for a new streaming session, returning the
-    /// receiver the worker should drain. Caller must ensure no prior channel is
-    /// still open.
-    fn open(&self) -> mpsc::Receiver<StreamCmd> {
-        let (tx, rx) = mpsc::channel::<StreamCmd>();
-        *self.tx.lock().unwrap() = Some(tx);
+    fn open(&self, preview: Option<CancelToken>) -> Option<(u64, mpsc::Receiver<StreamCmd>)> {
+        let mut route = self.route.lock().unwrap();
+        if route.is_some() {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        *route = Some(StreamRoute {
+            id,
+            tx: Some(tx),
+            preview,
+            streaming: false,
+        });
         self.open.store(true, Ordering::Relaxed);
-        rx
+        Some((id, rx))
     }
 
-    /// Take the sender out (closing the channel to new feeds). Returns the
-    /// sender so the caller can send the final `Finalize`/`Cancel` command.
-    fn take(&self) -> Option<mpsc::Sender<StreamCmd>> {
+    fn stop_preview(&self, begin_handoff: impl FnOnce(u64)) -> Option<u64> {
+        let mut route = self.route.lock().unwrap();
+        let route = route.as_mut()?;
+        let token = route.preview.as_ref()?;
+        begin_handoff(route.id);
+        token.cancel();
+        route.tx.take();
         self.open.store(false, Ordering::Relaxed);
-        self.tx.lock().unwrap().take()
+        Some(route.id)
     }
 
-    /// Drop the channel and mark closed without sending a final command (used
-    /// when the worker exits without a finalize/cancel handshake).
-    fn clear(&self) {
+    fn dispatch<T>(&self, id: u64, dispatch: impl FnOnce() -> Option<T>) -> Option<T> {
+        let route = self.route.lock().unwrap();
+        route.as_ref().filter(|route| {
+            route.id == id
+                && !route
+                    .preview
+                    .as_ref()
+                    .is_some_and(CancelToken::is_cancelled)
+        })?;
+        dispatch()
+    }
+
+    fn is_current(&self, id: u64) -> bool {
+        self.dispatch(id, || Some(())).is_some()
+    }
+
+    fn take_stream(&self) -> Option<mpsc::Sender<StreamCmd>> {
+        let mut route = self.route.lock().unwrap();
+        let route = route.as_mut()?;
+        if route.preview.is_some() {
+            return None;
+        }
         self.open.store(false, Ordering::Relaxed);
-        *self.tx.lock().unwrap() = None;
+        route.tx.take()
+    }
+
+    fn finish_feeds(&self, id: u64) {
+        let mut route = self.route.lock().unwrap();
+        if let Some(route) = route.as_mut().filter(|route| route.id == id) {
+            route.tx.take();
+            self.open.store(false, Ordering::Relaxed);
+        }
+    }
+
+    fn cancel(&self) {
+        let mut route = self.route.lock().unwrap();
+        self.open.store(false, Ordering::Relaxed);
+        if let Some(route) = route.take() {
+            if let Some(token) = route.preview {
+                token.cancel();
+            } else if let Some(tx) = route.tx {
+                let _ = tx.send(StreamCmd::Cancel);
+            }
+        }
     }
 
     /// Forward a 16 kHz frame to the active streaming worker. Cheap no-op (a
@@ -166,14 +231,15 @@ impl StreamRouter {
         if !self.open.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+        if let Some(tx) = self
+            .route
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|r| r.tx.as_ref())
+        {
             let _ = tx.send(StreamCmd::Feed(frame.to_vec()));
         }
-    }
-
-    /// Whether a stream is pending or active.
-    pub fn is_open(&self) -> bool {
-        self.open.load(Ordering::Relaxed)
     }
 }
 
@@ -191,113 +257,206 @@ enum LoadedEngine {
     Cohere(CohereModel),
 }
 
-/// RAII guard that clears the `is_loading` flag and notifies waiters on drop.
-/// Ensures the loading flag is always reset, even on early returns or panics.
 pub struct LoadingGuard {
-    is_loading: Arc<Mutex<bool>>,
-    loading_condvar: Arc<Condvar>,
+    engine: Arc<Mutex<EngineSlot>>,
+    engine_ready: Arc<Condvar>,
 }
 
 impl Drop for LoadingGuard {
     fn drop(&mut self) {
-        // Recover from a poisoned mutex instead of panicking —
-        // a panic inside Drop calls abort().
-        let mut is_loading = match self.is_loading.lock() {
-            Ok(g) => g,
-            Err(e) => {
-                warn!("Recovered poisoned is_loading mutex during LoadingGuard drop — a panic occurred earlier this session");
-                e.into_inner()
-            }
-        };
-        *is_loading = false;
-        self.loading_condvar.notify_all();
+        let mut slot = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+        slot.loading = false;
+        self.engine_ready.notify_all();
     }
 }
 
-/// RAII guard that clears the streaming worker/lease flags on any worker exit -
-/// normal return, early return, or a panic in an engine call that unwinds the
-/// detached worker thread. Tokens prevent an older worker from clearing a newer
-/// worker's state if a start/finalize race ever slips through.
-struct StreamWorkerGuard {
-    worker_id: u64,
-    active_stream_worker: Arc<AtomicU64>,
-    active_engine_lease: Arc<AtomicU64>,
-    stream_active: Arc<AtomicBool>,
+struct EngineSlot<E = LoadedEngine> {
+    model_id: Option<String>,
+    engine: Option<E>,
+    generation: u64,
+    loading: bool,
+    lease: Option<RecordingLease>,
 }
 
-impl Drop for StreamWorkerGuard {
-    fn drop(&mut self) {
-        if self.active_stream_worker.load(Ordering::Acquire) == self.worker_id {
-            self.stream_active.store(false, Ordering::Release);
+/// One recording's claim on the model, from a preview decode until its final
+/// pass takes the engine.
+#[derive(Clone, Copy)]
+struct RecordingLease {
+    id: u64,
+    released: bool,
+}
+
+impl<E> Default for EngineSlot<E> {
+    fn default() -> Self {
+        Self {
+            model_id: None,
+            engine: None,
+            generation: 0,
+            loading: false,
+            lease: None,
         }
-        let _ = self.active_engine_lease.compare_exchange(
-            self.worker_id,
-            0,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-        let _ = self.active_stream_worker.compare_exchange(
-            self.worker_id,
-            0,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+    }
+}
+
+impl<E> EngineSlot<E> {
+    fn is_checked_out(&self) -> bool {
+        self.model_id.is_some() && self.engine.is_none()
+    }
+
+    fn is_handing_off(&self) -> bool {
+        self.lease.is_some_and(|lease| lease.released)
+    }
+
+    fn is_busy(&self) -> bool {
+        self.is_handing_off() || self.is_checked_out()
+    }
+
+    fn is_reserved_for(&self, checkout: Checkout) -> bool {
+        matches!(
+            (self.lease, checkout),
+            (Some(lease), Checkout::Recording(Some(id))) if lease.id == id
+        )
+    }
+
+    fn must_wait(&self, checkout: Checkout) -> bool {
+        match checkout {
+            Checkout::Recording(_) => {
+                self.loading || (self.is_reserved_for(checkout) && self.is_checked_out())
+            }
+            Checkout::Immediate => self.loading && !self.is_busy(),
+            Checkout::Preview(_) => false,
+        }
+    }
+
+    fn check_out(&mut self, checkout: Checkout) -> Result<(String, E)> {
+        let reserved = self.is_reserved_for(checkout);
+        if !reserved && self.is_busy() {
+            anyhow::bail!("Transcription model is busy.");
+        }
+        if self.loading {
+            anyhow::bail!("Transcription model is loading.");
+        }
+        let model_id = self
+            .model_id
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Model is not loaded for transcription."))?;
+        let engine = self
+            .engine
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("Transcription model is busy."))?;
+        if let Checkout::Preview(id) = checkout {
+            self.lease = Some(RecordingLease {
+                id,
+                released: false,
+            });
+        } else if reserved {
+            self.lease = None;
+        }
+        Ok((model_id, engine))
+    }
+
+    /// Returns the engine when a model switch or unload made it stale.
+    fn check_in(
+        &mut self,
+        generation: u64,
+        preview_id: Option<u64>,
+        engine: Option<E>,
+    ) -> Option<E> {
+        if self
+            .lease
+            .is_some_and(|lease| Some(lease.id) == preview_id && !lease.released)
+        {
+            self.lease = None;
+        }
+        if generation != self.generation {
+            return engine;
+        }
+        self.engine = engine;
+        if self.engine.is_none() {
+            self.model_id = None;
+        }
+        None
+    }
+
+    fn begin_handoff(&mut self, id: u64) {
+        let checked_out = self.is_checked_out();
+        match &mut self.lease {
+            Some(lease) if lease.id == id => lease.released = true,
+            _ if !checked_out => self.lease = Some(RecordingLease { id, released: true }),
+            _ => {}
+        }
+    }
+
+    fn end_handoff(&mut self) {
+        if self.is_handing_off() {
+            self.lease = None;
+        }
+    }
+
+    fn may_unload_immediately(&self) -> bool {
+        self.model_id.is_some() && !self.is_handing_off()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checkout {
+    Preview(u64),
+    Immediate,
+    Recording(Option<u64>),
+}
+
+struct EngineLease<'a> {
+    manager: &'a TranscriptionManager,
+    generation: u64,
+    preview_id: Option<u64>,
+    model_id: String,
+    engine: Option<LoadedEngine>,
+}
+
+impl Drop for EngineLease<'_> {
+    fn drop(&mut self) {
+        let engine = if thread::panicking() {
+            None
+        } else {
+            self.engine.take()
+        };
+        let stale = self
+            .manager
+            .lock_engine()
+            .check_in(self.generation, self.preview_id, engine);
+        self.manager.engine_ready.notify_all();
+        drop(stale);
     }
 }
 
 #[derive(Clone)]
 pub struct TranscriptionManager {
-    engine: Arc<Mutex<Option<LoadedEngine>>>,
+    engine: Arc<Mutex<EngineSlot>>,
+    engine_ready: Arc<Condvar>,
     model_manager: Arc<ModelManager>,
     app_handle: AppHandle,
-    current_model_id: Arc<Mutex<Option<String>>>,
     last_activity: Arc<AtomicU64>,
     shutdown_signal: Arc<AtomicBool>,
     watcher_handle: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
-    is_loading: Arc<Mutex<bool>>,
-    loading_condvar: Arc<Condvar>,
     reload_model_on_next_use: Arc<AtomicBool>,
     /// Routes real-time audio frames to the active streaming worker; see
     /// [`StreamRouter`]. Shared with the audio recorder so per-frame feeds skip
     /// Tauri state and the manager lock.
     router: Arc<StreamRouter>,
-    /// True only while a transcribe-cpp `Stream` is actually in flight (set by
-    /// the worker once `stream()` succeeds). Used for overlay/UI decisions.
-    stream_active: Arc<AtomicBool>,
-    /// Streaming uses four independent flags: router open = frames should route,
-    /// worker active = no second worker may start, engine lease = engine is out
-    /// of the mutex, stream active = UI should show a live session.
-    ///
-    /// Monotonic id source for stream workers; zero means "no worker".
-    next_stream_worker_id: Arc<AtomicU64>,
-    /// Nonzero while a stream worker exists, even if it has not leased the engine
-    /// yet. This prevents a second worker from starting after finalize/cancel
-    /// closes the router but before the first worker has fully exited.
-    active_stream_worker: Arc<AtomicU64>,
-    /// Nonzero while the streaming worker has taken the engine out of `engine`.
-    /// `is_model_loaded()` consults this so the model still reports "loaded"
-    /// while the worker holds it.
-    active_engine_lease: Arc<AtomicU64>,
 }
 
 impl TranscriptionManager {
     pub fn new(app_handle: &AppHandle, model_manager: Arc<ModelManager>) -> Result<Self> {
         let manager = Self {
-            engine: Arc::new(Mutex::new(None)),
+            engine: Arc::new(Mutex::new(EngineSlot::default())),
+            engine_ready: Arc::new(Condvar::new()),
             model_manager,
             app_handle: app_handle.clone(),
-            current_model_id: Arc::new(Mutex::new(None)),
             last_activity: Arc::new(AtomicU64::new(Self::now_ms())),
             shutdown_signal: Arc::new(AtomicBool::new(false)),
             watcher_handle: Arc::new(Mutex::new(None)),
-            is_loading: Arc::new(Mutex::new(false)),
-            loading_condvar: Arc::new(Condvar::new()),
             reload_model_on_next_use: Arc::new(AtomicBool::new(false)),
             router: Arc::new(StreamRouter::new()),
-            stream_active: Arc::new(AtomicBool::new(false)),
-            next_stream_worker_id: Arc::new(AtomicU64::new(1)),
-            active_stream_worker: Arc::new(AtomicU64::new(0)),
-            active_engine_lease: Arc::new(AtomicU64::new(0)),
         };
 
         // Start the idle watcher
@@ -375,7 +534,7 @@ impl TranscriptionManager {
     }
 
     /// Lock the engine mutex, recovering from poison if a previous transcription panicked.
-    fn lock_engine(&self) -> MutexGuard<'_, Option<LoadedEngine>> {
+    fn lock_engine(&self) -> MutexGuard<'_, EngineSlot> {
         self.engine.lock().unwrap_or_else(|poisoned| {
             warn!("Engine mutex was poisoned by a previous panic, recovering");
             poisoned.into_inner()
@@ -383,9 +542,45 @@ impl TranscriptionManager {
     }
 
     pub fn is_model_loaded(&self) -> bool {
-        // The engine may be leased out to the streaming worker (taken out of
-        // the mutex). It's still loaded, just in use, so report true.
-        self.lock_engine().is_some() || self.active_engine_lease.load(Ordering::Acquire) != 0
+        self.lock_engine().model_id.is_some()
+    }
+
+    fn wait_for_engine(&self, checkout: Checkout) -> MutexGuard<'_, EngineSlot> {
+        self.engine_ready
+            .wait_while(self.lock_engine(), |slot| slot.must_wait(checkout))
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lease_engine(&self, checkout: Checkout) -> Result<EngineLease<'_>> {
+        self.check_out_engine(self.wait_for_engine(checkout), checkout)
+    }
+
+    fn check_out_engine(
+        &self,
+        mut slot: MutexGuard<'_, EngineSlot>,
+        checkout: Checkout,
+    ) -> Result<EngineLease<'_>> {
+        let (model_id, engine) = slot.check_out(checkout)?;
+        Ok(EngineLease {
+            manager: self,
+            generation: slot.generation,
+            preview_id: match checkout {
+                Checkout::Preview(id) => Some(id),
+                _ => None,
+            },
+            model_id,
+            engine: Some(engine),
+        })
+    }
+
+    fn clear_engine(&self) {
+        let mut slot = self.lock_engine();
+        let engine = slot.engine.take();
+        slot.model_id = None;
+        slot.generation += 1;
+        self.engine_ready.notify_all();
+        drop(slot);
+        drop(engine);
     }
 
     /// Accelerator changes should not disturb the current transcription. Mark
@@ -400,14 +595,14 @@ impl TranscriptionManager {
     /// clear the flag and wake waiters. Returns `None` if a load is already in
     /// progress.
     pub fn try_start_loading(&self) -> Option<LoadingGuard> {
-        let mut is_loading = self.is_loading.lock().unwrap();
-        if *is_loading {
+        let mut slot = self.lock_engine();
+        if slot.loading {
             return None;
         }
-        *is_loading = true;
+        slot.loading = true;
         Some(LoadingGuard {
-            is_loading: self.is_loading.clone(),
-            loading_condvar: self.loading_condvar.clone(),
+            engine: self.engine.clone(),
+            engine_ready: self.engine_ready.clone(),
         })
     }
 
@@ -415,15 +610,7 @@ impl TranscriptionManager {
         let unload_start = std::time::Instant::now();
         debug!("Starting to unload model");
 
-        {
-            let mut engine = self.lock_engine();
-            // Dropping the engine frees all resources
-            *engine = None;
-        }
-        {
-            let mut current_model = self.current_model_id.lock().unwrap();
-            *current_model = None;
-        }
+        self.clear_engine();
 
         // Emit unloaded event
         let _ = self.app_handle.emit(
@@ -460,7 +647,11 @@ impl TranscriptionManager {
     pub fn maybe_unload_immediately(&self, context: &str) {
         let settings = get_settings(&self.app_handle);
         if settings.model_unload_timeout == ModelUnloadTimeout::Immediately
-            && self.is_model_loaded()
+            && !self
+                .app_handle
+                .try_state::<Arc<AudioRecordingManager>>()
+                .is_some_and(|audio| audio.is_recording())
+            && self.lock_engine().may_unload_immediately()
         {
             info!("Immediately unloading model after {}", context);
             if let Err(e) = self.unload_model() {
@@ -470,7 +661,7 @@ impl TranscriptionManager {
     }
 
     pub fn load_model(&self, model_id: &str) -> Result<()> {
-        self.load_model_with_device(model_id, None)
+        self.load_model_inner(model_id, None)
     }
 
     /// Like [`load_model`](Self::load_model), but lets a caller hard-select the
@@ -483,6 +674,13 @@ impl TranscriptionManager {
         model_id: &str,
         device_index: Option<usize>,
     ) -> Result<()> {
+        let _loading = self
+            .try_start_loading()
+            .ok_or_else(|| anyhow::anyhow!("Model load already in progress"))?;
+        self.load_model_inner(model_id, device_index)
+    }
+
+    fn load_model_inner(&self, model_id: &str, device_index: Option<usize>) -> Result<()> {
         apply_accelerator_settings(&self.app_handle);
 
         let load_start = std::time::Instant::now();
@@ -545,14 +743,7 @@ impl TranscriptionManager {
         // frees the previous native context first — avoids holding two models at
         // once (peak memory on large GGUFs). Clear the id too: if the new load
         // fails, status should read "no loaded model", not the dropped engine.
-        {
-            let mut engine = self.lock_engine();
-            *engine = None;
-        }
-        {
-            let mut current_model = self.current_model_id.lock().unwrap();
-            *current_model = None;
-        }
+        self.clear_engine();
 
         // Create appropriate engine based on model type
 
@@ -710,12 +901,10 @@ impl TranscriptionManager {
 
         // Update the current engine and model ID
         {
-            let mut engine = self.lock_engine();
-            *engine = Some(loaded_engine);
-        }
-        {
-            let mut current_model = self.current_model_id.lock().unwrap();
-            *current_model = Some(model_id.to_string());
+            let mut slot = self.lock_engine();
+            slot.engine = Some(loaded_engine);
+            slot.model_id = Some(model_id.to_string());
+            self.engine_ready.notify_all();
         }
 
         // Reset idle timer so the watcher doesn't immediately unload a just-loaded model
@@ -743,37 +932,27 @@ impl TranscriptionManager {
 
     /// Kicks off the model loading in a background thread if it's not already loaded
     pub fn initiate_model_load(&self) {
-        let mut is_loading = self.is_loading.lock().unwrap();
-        if *is_loading {
+        if !self.reload_model_on_next_use.load(Ordering::Acquire) && self.is_model_loaded() {
             return;
         }
-
-        let reload_pending = self.reload_model_on_next_use.load(Ordering::Acquire);
-        if !reload_pending && self.is_model_loaded() {
+        let Some(loading) = self.try_start_loading() else {
+            return;
+        };
+        if !self.reload_model_on_next_use.swap(false, Ordering::AcqRel) && self.is_model_loaded() {
             return;
         }
-
-        *is_loading = true;
         let self_clone = self.clone();
         thread::spawn(move || {
-            if reload_pending {
-                self_clone
-                    .reload_model_on_next_use
-                    .store(false, Ordering::Release);
-            }
+            let _loading = loading;
             let settings = get_settings(&self_clone.app_handle);
             if let Err(e) = self_clone.load_model(&settings.selected_model) {
                 error!("Failed to load model: {}", e);
             }
-            let mut is_loading = self_clone.is_loading.lock().unwrap();
-            *is_loading = false;
-            self_clone.loading_condvar.notify_all();
         });
     }
 
     pub fn get_current_model(&self) -> Option<String> {
-        let current_model = self.current_model_id.lock().unwrap();
-        current_model.clone()
+        self.lock_engine().model_id.clone()
     }
 
     /// The compute backend the currently-loaded engine is bound to, for
@@ -782,7 +961,7 @@ impl TranscriptionManager {
     /// its real backend string; ONNX engines report "onnx"; `None` when no
     /// model is loaded.
     pub fn current_backend(&self) -> Option<String> {
-        match self.lock_engine().as_ref() {
+        match self.lock_engine().engine.as_ref() {
             Some(LoadedEngine::TranscribeCpp(session)) => {
                 Some(session.model().backend().to_string())
             }
@@ -793,7 +972,12 @@ impl TranscriptionManager {
 
     /// Whether a live streaming run is currently in flight.
     pub fn is_streaming(&self) -> bool {
-        self.stream_active.load(Ordering::Acquire)
+        self.router
+            .route
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|route| route.streaming)
     }
 
     /// Shared handle to the stream router, used by the audio recorder to feed
@@ -809,87 +993,52 @@ impl TranscriptionManager {
     ///
     /// Non-blocking: spawns a worker that waits for any in-progress model load,
     /// verifies the model supports streaming, then begins the stream. If the
-    /// model can't stream, the worker idles until finalize/cancel and reports
-    /// `None` so the caller falls back to batch transcription. Frames sent
-    /// before the stream begins queue on the channel and are not lost.
+    /// model can't stream, the caller falls back to batch transcription. Frames
+    /// sent before the stream begins queue on the channel and are not lost.
     pub fn start_stream(&self) {
-        if self.router.is_open() || self.active_stream_worker.load(Ordering::Acquire) != 0 {
-            warn!("start_stream called while a stream worker is already active");
-            return;
-        }
-        let worker_id = self.next_stream_worker_id.fetch_add(1, Ordering::Relaxed);
-        if self
-            .active_stream_worker
-            .compare_exchange(0, worker_id, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            warn!("start_stream lost a race with another stream worker");
-            return;
-        }
-        let rx = self.router.open();
-        self.stream_active.store(false, Ordering::Release);
-
-        let manager = self.clone();
-        thread::spawn(move || manager.run_stream_worker(rx, worker_id));
+        self.start_worker(false);
     }
 
-    fn run_stream_worker(&self, rx: mpsc::Receiver<StreamCmd>, worker_id: u64) {
-        let _worker = StreamWorkerGuard {
-            worker_id,
-            active_stream_worker: Arc::clone(&self.active_stream_worker),
-            active_engine_lease: Arc::clone(&self.active_engine_lease),
-            stream_active: Arc::clone(&self.stream_active),
-        };
+    /// Begin a live preview for a model that does not stream: while recording,
+    /// the worker re-transcribes the audio captured so far about once a second
+    /// and emits it as [`StreamTextEvent`] (see [`crate::atype::live_preview`]).
+    /// The preview is display-only; the caller runs the usual batch transcription.
+    pub fn start_live_preview(&self) {
+        self.start_worker(true);
+    }
 
-        // Wait for any in-progress model load to finish (start_stream races the
-        // background load kicked off when recording starts).
-        {
-            let mut is_loading = self.is_loading.lock().unwrap();
-            while *is_loading {
-                is_loading = self.loading_condvar.wait(is_loading).unwrap();
-            }
-        }
-
-        let model_id = self.get_current_model().unwrap_or_default();
-
-        // Take the engine out of the mutex so we own it during streaming,
-        // structurally excluding any concurrent batch transcription (which
-        // transcribe-cpp's compute_lock would refuse anyway). Returned when the
-        // worker exits, or dropped if the model was switched/unloaded mid-stream.
-        if self
-            .active_engine_lease
-            .compare_exchange(0, worker_id, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            warn!("Live preview: another worker already holds the transcription engine");
-            self.router.clear();
-            drain_until_finalize(rx);
+    fn start_worker(&self, preview: bool) {
+        let cancel = preview.then(CancelToken::new);
+        let Some((id, rx)) = self.router.open(cancel.clone()) else {
+            warn!("start_stream called while a stream route is already active");
             return;
-        }
-        let mut engine = match self.lock_engine().take() {
-            Some(e) => e,
-            None => {
-                info!(
-                    "Live preview: model '{}' was unloaded before streaming could begin; \
-                     falling back to batch transcription",
-                    model_id
-                );
-                let _ = self.active_engine_lease.compare_exchange(
-                    worker_id,
-                    0,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
-                self.router.clear();
-                drain_until_finalize(rx);
-                return;
-            }
         };
+        let manager = self.clone();
+        thread::spawn(move || {
+            if let Some(cancel) = cancel {
+                manager.run_live_preview(rx, id, cancel);
+            } else {
+                manager.run_stream_worker(rx, id);
+            }
+            manager.router.finish_feeds(id);
+        });
+    }
+
+    fn run_stream_worker(&self, rx: mpsc::Receiver<StreamCmd>, id: u64) {
+        drop(self.wait_for_engine(Checkout::Immediate));
+        let Some(mut lease) = self.router.dispatch(id, || {
+            self.check_out_engine(self.lock_engine(), Checkout::Immediate)
+                .ok()
+        }) else {
+            return;
+        };
+        let model_id = &lease.model_id;
+        let engine = lease.engine.as_mut().unwrap();
 
         // Only transcribe-cpp models expose streaming; ONNX engines fall back to
         // batch. The loaded session (not the ModelManager copy) is the source of
         // truth for run-path capabilities.
-        let (supports_streaming, supports_translate, languages) = match &engine {
+        let (supports_streaming, supports_translate, languages) = match &*engine {
             LoadedEngine::TranscribeCpp(session) => {
                 let model = session.model();
                 let caps = model.capabilities();
@@ -920,9 +1069,6 @@ impl TranscriptionManager {
         };
 
         if !supports_streaming {
-            self.return_engine(engine, &model_id);
-            self.router.clear();
-            drain_until_finalize(rx);
             return;
         }
 
@@ -930,7 +1076,7 @@ impl TranscriptionManager {
         // language gated against what the model actually advertises.
         let settings = get_settings(&self.app_handle);
         let effective_language =
-            effective_language_for_model(&settings, self.model_manager.as_ref(), &model_id);
+            effective_language_for_model(&settings, self.model_manager.as_ref(), model_id);
         let run_plan = transcribe_cpp_run_plan(
             settings.translate_to_english,
             &effective_language,
@@ -950,17 +1096,11 @@ impl TranscriptionManager {
             ..Default::default()
         };
 
-        // Run the stream on the held session. The Stream borrows the session
-        // (and thus the engine) for its lifetime, so the feed/finalize loop
-        // lives in a labeled block — when it exits, the borrow is released and
-        // the engine can be moved into return_engine().
         let mut preview_script = PreviewScript::new(settings.chinese_script, &output_language);
-        let mut finalize_reply: Option<mpsc::Sender<Option<FinalizedStreamText>>> = None;
-        let mut finalize_result: Option<Option<FinalizedStreamText>> = None;
-        let stream_started = 'stream: {
-            let session = match &mut engine {
-                LoadedEngine::TranscribeCpp(s) => s,
-                _ => break 'stream false,
+        let mut finalized = None;
+        {
+            let LoadedEngine::TranscribeCpp(session) = engine else {
+                return;
             };
 
             // Read the backend string before beginning the stream — the
@@ -968,17 +1108,27 @@ impl TranscriptionManager {
             // call `session.model()` once it exists.
             let backend = session.model().backend();
 
+            if !self.router.is_current(id) {
+                return;
+            }
+
             // StreamOptions::default() uses CommitPolicy::Auto and lets the
             // family pick its own streaming strategy (no family-specific ext).
             let mut stream = match session.stream(&run_options, &StreamOptions::default()) {
                 Ok(s) => s,
                 Err(e) => {
                     error!("Failed to begin stream: {}", e);
-                    break 'stream false;
+                    return;
                 }
             };
 
-            self.stream_active.store(true, Ordering::Release);
+            {
+                let mut route = self.router.route.lock().unwrap();
+                let Some(route) = route.as_mut().filter(|route| route.id == id) else {
+                    return;
+                };
+                route.streaming = true;
+            }
             self.touch_activity();
             info!(
                 "Live streaming transcription started (model '{}', backend '{}')",
@@ -989,6 +1139,17 @@ impl TranscriptionManager {
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     StreamCmd::Feed(pcm) => {
+                        if !self
+                            .router
+                            .route
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .is_some_and(|route| route.id == id)
+                        {
+                            stream.reset();
+                            break;
+                        }
                         self.touch_activity();
                         perf.record_feed(pcm.len());
                         let feed_start = Instant::now();
@@ -1004,12 +1165,15 @@ impl TranscriptionManager {
                                 if update.committed_changed || update.tentative_changed {
                                     let text = stream.text();
                                     perf.record_emit();
-                                    let (committed, tentative) = preview_script.convert(
+                                    let (mut committed, tentative) = preview_script.convert(
                                         &text.committed,
                                         &text.tentative,
                                         &languages,
                                     );
-                                    self.emit_stream_text(&committed, &tentative);
+                                    if !committed.is_empty() {
+                                        committed.push(' ');
+                                    }
+                                    self.emit_stream_text(id, false, committed, tentative);
                                 }
                                 perf.maybe_log();
                             }
@@ -1064,8 +1228,7 @@ impl TranscriptionManager {
                             _ => 0,
                         };
                         perf.log_finalized(chars);
-                        finalize_reply = Some(reply);
-                        finalize_result = Some(result);
+                        finalized = Some((reply, result));
                         break;
                     }
                     StreamCmd::Cancel => {
@@ -1074,43 +1237,188 @@ impl TranscriptionManager {
                     }
                 }
             }
-
-            true
-        };
-        // `stream` + the `&mut engine` borrow are released here.
-
-        if !stream_started {
-            // Stream never began (model doesn't support streaming or begin
-            // failed); drain so the finalize handshake still completes and the
-            // caller falls back to batch transcription. Return the engine first
-            // so the fallback can immediately use it.
-            self.return_engine(engine, &model_id);
-            drain_until_finalize(rx);
-            return;
         }
-
-        self.return_engine(engine, &model_id);
-        if let (Some(reply), Some(result)) = (finalize_reply, finalize_result) {
+        drop(lease);
+        if let Some((reply, result)) = finalized {
             let _ = reply.send(result);
         }
-        // `_worker` drops here, clearing this worker's active/lease flags after
-        // the engine has been returned to the pool.
     }
 
-    /// Return the leased engine to the mutex, unless the model was switched or
-    /// unloaded during transcription (in which case the stale engine is dropped).
-    fn return_engine(&self, engine: LoadedEngine, expected_model_id: &str) {
-        let still_current =
-            self.current_model_id.lock().unwrap().as_deref() == Some(expected_model_id);
-        if still_current {
-            *self.lock_engine() = Some(engine);
-        } else {
-            info!(
-                "Model changed/unloaded during transcription; dropping stale engine (was '{}')",
-                expected_model_id
-            );
-            // `engine` drops here, freeing its resources.
+    fn discard_panicked_engine(
+        &self,
+        mut lease: EngineLease<'_>,
+        payload: &(dyn std::any::Any + Send),
+    ) -> String {
+        let panic_msg = panic_payload_message(payload);
+        error!(
+            "Transcription engine panicked: {}. Model has been unloaded.",
+            panic_msg
+        );
+
+        lease.engine = None;
+        let current = self.lock_engine().generation == lease.generation;
+        drop(lease);
+        if !current {
+            return panic_msg;
         }
+        let _ = self.app_handle.emit(
+            "model-state-changed",
+            ModelStateEvent {
+                event_type: "unloaded".to_string(),
+                model_id: None,
+                model_name: None,
+                error: Some(format!("Engine panicked: {}", panic_msg)),
+            },
+        );
+        panic_msg
+    }
+
+    fn run_live_preview(&self, rx: mpsc::Receiver<StreamCmd>, id: u64, cancel: CancelToken) {
+        use crate::atype::live_preview::{Scheduler, Window, POLL};
+
+        let settings = get_settings(&self.app_handle);
+        let mut scheduler = Scheduler::default();
+        let mut window = Window::default();
+        let mut shown = (String::new(), String::new());
+        let mut decodes = 0u32;
+        let mut decode_total = Duration::ZERO;
+        let mut decode_max = Duration::ZERO;
+
+        while !cancel.is_cancelled() {
+            let first = match rx.recv_timeout(POLL) {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            for cmd in first
+                .into_iter()
+                .chain(std::iter::from_fn(|| rx.try_recv().ok()))
+            {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if let StreamCmd::Feed(pcm) = cmd {
+                    window.push(&pcm);
+                }
+            }
+
+            if cancel.is_cancelled() || !scheduler.is_due(Instant::now(), &window) {
+                continue;
+            }
+            let Some(mut lease) = self.router.dispatch(id, || {
+                self.check_out_engine(self.lock_engine(), Checkout::Preview(id))
+                    .ok()
+            }) else {
+                continue;
+            };
+            let (
+                language,
+                model_languages,
+                model_is_whisper,
+                model_supports_translate,
+                cancellable,
+            ) = self.preview_run_context(&lease, &settings);
+            let request = EngineRunRequest {
+                settings: &settings,
+                language: &language,
+                model_is_whisper,
+                model_supports_translate,
+                model_languages: &model_languages,
+            };
+            self.touch_activity();
+            let started = Instant::now();
+            let engine = lease.engine.as_mut().unwrap();
+            if !self.router.is_current(id) {
+                break;
+            }
+            if let LoadedEngine::TranscribeCpp(session) = engine {
+                if cancellable {
+                    session.set_cancel_token(&cancel);
+                }
+            }
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                run_engine(engine, window.audio(), &request)
+            }));
+            let elapsed = started.elapsed();
+            decodes += 1;
+            decode_total += elapsed;
+            decode_max = decode_max.max(elapsed);
+
+            let result = match result {
+                Ok(result) => result,
+                Err(payload) => {
+                    self.discard_panicked_engine(lease, payload.as_ref());
+                    break;
+                }
+            };
+            if let LoadedEngine::TranscribeCpp(session) = engine {
+                if cancellable {
+                    session.clear_cancel_token();
+                }
+            }
+            drop(lease);
+            if cancel.is_cancelled() {
+                break;
+            }
+
+            let snapshot =
+                scheduler.complete_decode(&mut window, started, elapsed, cancellable, || {
+                    match result {
+                        Ok(run) => Some(run.preview_text(&settings, &model_languages)),
+                        Err(e) => {
+                            debug!("Live preview decode failed: {}", e);
+                            None
+                        }
+                    }
+                });
+            if let Some(text) = snapshot.filter(|text| *text != shown) {
+                self.emit_stream_text(id, false, text.0.clone(), text.1.clone());
+                shown = text;
+            }
+
+            if scheduler.gave_up() {
+                info!(
+                    "Live preview stopped: decodes too slow on this machine (last {:?})",
+                    elapsed
+                );
+                break;
+            }
+        }
+
+        info!(
+            "Live preview ended: {} decodes, mean {:?}, max {:?}, stopped for speed: {}",
+            decodes,
+            decode_total.checked_div(decodes).unwrap_or_default(),
+            decode_max,
+            scheduler.gave_up()
+        );
+    }
+
+    fn preview_run_context(
+        &self,
+        lease: &EngineLease<'_>,
+        settings: &AppSettings,
+    ) -> (String, Vec<String>, bool, bool, bool) {
+        let model_id = &lease.model_id;
+        let language =
+            effective_language_for_model(settings, self.model_manager.as_ref(), model_id);
+        if let Some(LoadedEngine::TranscribeCpp(session)) = &lease.engine {
+            let model = session.model();
+            let caps = model.capabilities();
+            return (
+                language,
+                caps.languages,
+                model.arch() == "whisper",
+                caps.supports_translate,
+                model.supports(Feature::Cancellation),
+            );
+        }
+        let languages = self
+            .model_manager
+            .get_model_info(model_id)
+            .map(|info| info.supported_languages)
+            .unwrap_or_default();
+        (language, languages, false, false, false)
     }
 
     /// Flush the active stream and return its final, post-filtered text.
@@ -1120,7 +1428,7 @@ impl TranscriptionManager {
     /// A timeout may still leave the worker holding the engine, so callers
     /// should surface it instead of immediately starting a batch fallback.
     pub fn finalize_stream(&self) -> Result<Option<String>> {
-        let Some(tx) = self.router.take() else {
+        let Some(tx) = self.router.take_stream() else {
             return Ok(None);
         };
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -1132,7 +1440,6 @@ impl TranscriptionManager {
             Ok(None) => return Ok(None),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.stream_active.store(false, Ordering::Release);
                 return Err(anyhow::anyhow!(
                     "Timed out waiting {:?} for live transcription to finalize",
                     STREAM_FINALIZE_REPLY_TIMEOUT
@@ -1157,10 +1464,15 @@ impl TranscriptionManager {
 
     /// Abandon any active stream without producing text (e.g. on cancel).
     pub fn cancel_stream(&self) {
-        if let Some(tx) = self.router.take() {
-            let _ = tx.send(StreamCmd::Cancel);
-        }
-        self.stream_active.store(false, Ordering::Release);
+        self.router.cancel();
+        self.lock_engine().end_handoff();
+    }
+
+    pub fn stop_live_preview(&self) -> Option<u64> {
+        self.router.stop_preview(|id| {
+            self.lock_engine().begin_handoff(id);
+            self.engine_ready.notify_all();
+        })
     }
 
     /// Emit a working-phase event to the streaming overlay (spinner + label).
@@ -1172,15 +1484,34 @@ impl TranscriptionManager {
         .emit(&self.app_handle);
     }
 
-    fn emit_stream_text(&self, committed: &str, tentative: &str) {
-        let _ = StreamTextEvent {
-            committed: committed.to_string(),
-            tentative: tentative.to_string(),
+    /// Replace the live preview on the card with the final transcription.
+    pub fn show_final_text(&self, id: u64, text: &str) {
+        self.emit_stream_text(id, true, text.to_string(), String::new());
+    }
+
+    fn emit_stream_text(&self, id: u64, final_preview: bool, committed: String, tentative: String) {
+        let route = self.router.route.lock().unwrap();
+        if route
+            .as_ref()
+            .is_some_and(|route| route.accepts_text(id, final_preview))
+        {
+            let _ = StreamTextEvent {
+                committed,
+                tentative,
+            }
+            .emit(&self.app_handle);
         }
-        .emit(&self.app_handle);
     }
 
     pub fn transcribe(&self, audio: Vec<f32>) -> Result<String> {
+        self.transcribe_inner(audio, Checkout::Immediate)
+    }
+
+    pub fn transcribe_recording(&self, audio: Vec<f32>, preview_id: Option<u64>) -> Result<String> {
+        self.transcribe_inner(audio, Checkout::Recording(preview_id))
+    }
+
+    fn transcribe_inner(&self, audio: Vec<f32>, checkout: Checkout) -> Result<String> {
         #[cfg(debug_assertions)]
         if std::env::var("HANDY_FORCE_TRANSCRIPTION_FAILURE").is_ok() {
             return Err(anyhow::anyhow!(
@@ -1202,21 +1533,7 @@ impl TranscriptionManager {
             return Ok(String::new());
         }
 
-        // Check if model is loaded, if not try to load it
-        {
-            // If the model is loading, wait for it to complete.
-            let mut is_loading = self.is_loading.lock().unwrap();
-            while *is_loading {
-                is_loading = self.loading_condvar.wait(is_loading).unwrap();
-            }
-
-            let engine_guard = self.lock_engine();
-            if engine_guard.is_none() {
-                return Err(anyhow::anyhow!("Model is not loaded for transcription."));
-            }
-        }
-
-        // Get current settings for configuration
+        let mut lease = self.lease_engine(checkout)?;
         let settings = get_settings(&self.app_handle);
 
         // Validate selected language against the model's supported languages.
@@ -1225,15 +1542,13 @@ impl TranscriptionManager {
         // from settings.selected_model when a caller loaded a specific model —
         // e.g. the --transcribe-file path's --model), not the persisted
         // selection.
-        let active_model = self
-            .get_current_model()
-            .unwrap_or_else(|| settings.selected_model.clone());
+        let active_model = lease.model_id.as_str();
         // Resolve the persisted language *intent* into the language this model
         // will actually use. The coercion is capability-aware (a must-pick model
         // never receives "auto") and computed fresh here — it is never written
         // back to settings, so the intent survives switching models and back.
         let validated_language =
-            effective_language_for_model(&settings, self.model_manager.as_ref(), &active_model);
+            effective_language_for_model(&settings, self.model_manager.as_ref(), active_model);
         if validated_language != settings.selected_language {
             debug!(
                 "Language intent '{}' resolved to '{}' for model '{}'",
@@ -1241,12 +1556,6 @@ impl TranscriptionManager {
             );
         }
 
-        // Whether the loaded transcribe-cpp model advertises
-        // Feature::InitialPrompt. Informational (logged below); the whisper
-        // run extension and the fuzzy-correction skip are gated on
-        // `model_is_whisper` instead, since non-whisper archs can advertise
-        // the feature while rejecting the whisper-kind extension.
-        let mut model_takes_initial_prompt = false;
         // Whether the loaded model is actually whisper-family (arch string).
         // Non-whisper archs (e.g. Voxtral Small) can advertise
         // Feature::InitialPrompt yet reject the whisper-kind run extension
@@ -1258,22 +1567,7 @@ impl TranscriptionManager {
         // We use catch_unwind to prevent engine panics from poisoning the mutex,
         // which would make the app hang indefinitely on subsequent operations.
         let (result, output_language, model_languages) = {
-            let mut engine_guard = self.lock_engine();
-
-            // Take the engine out so we own it during transcription.
-            // If the engine panics, we simply don't put it back (effectively unloading it)
-            // instead of poisoning the mutex.
-            let mut engine = match engine_guard.take() {
-                Some(e) => e,
-                None => {
-                    return Err(anyhow::anyhow!(
-                        "Model failed to load after auto-load attempt. Please check your model settings."
-                    ));
-                }
-            };
-
-            // Release the lock before transcribing — no mutex held during the engine call
-            drop(engine_guard);
+            let engine = lease.engine.as_mut().unwrap();
 
             // Probe live transcribe-cpp capabilities once (cheap GGUF-metadata
             // reads); the loaded session is the source of truth, not the
@@ -1283,16 +1577,13 @@ impl TranscriptionManager {
             let mut model_supports_translate = false;
             let mut model_languages = self
                 .model_manager
-                .get_model_info(&active_model)
+                .get_model_info(active_model)
                 .map(|info| info.supported_languages)
                 .unwrap_or_default();
-            let mut output_was_translated = false;
-            let mut applied_language_hint: Option<String> = None;
-            let mut model_detected_language: Option<String> = None;
-            if let LoadedEngine::TranscribeCpp(session) = &engine {
+            if let LoadedEngine::TranscribeCpp(session) = &*engine {
                 let model = session.model();
                 let caps = model.capabilities();
-                model_takes_initial_prompt = model.supports(Feature::InitialPrompt);
+                let model_takes_initial_prompt = model.supports(Feature::InitialPrompt);
                 model_is_whisper = model.arch() == "whisper";
                 model_supports_translate = caps.supports_translate;
                 model_languages = caps.languages;
@@ -1306,174 +1597,27 @@ impl TranscriptionManager {
                 );
             }
 
-            let transcribe_result = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-                match &mut engine {
-                    LoadedEngine::TranscribeCpp(session) => {
-                        // Custom words become the initial prompt ONLY for models
-                        // that accept one (whisper family). Attaching the
-                        // whisper run extension to a non-whisper arch is rejected
-                        // with INVALID_ARG, so skip it there and let the fuzzy
-                        // post-correction handle custom words instead.
-                        let family = if settings.custom_words.is_empty() || !model_is_whisper {
-                            None
-                        } else {
-                            Some(RunExtension::Whisper(WhisperRunOptions {
-                                initial_prompt: Some(settings.custom_words.join(", ")),
-                                ..Default::default()
-                            }))
-                        };
+            let request = EngineRunRequest {
+                settings: &settings,
+                language: &validated_language,
+                model_is_whisper,
+                model_supports_translate,
+                model_languages: &model_languages,
+            };
+            let transcribe_result =
+                catch_unwind(AssertUnwindSafe(|| run_engine(engine, &audio, &request)));
 
-                        let run_plan = transcribe_cpp_run_plan(
-                            settings.translate_to_english,
-                            &validated_language,
-                            &model_languages,
-                            model_supports_translate,
-                        );
-                        output_was_translated = run_plan.target_language.as_deref() == Some("en");
-                        applied_language_hint = run_plan.language.clone();
-
-                        let run_options = RunOptions {
-                            task: run_plan.task,
-                            language: run_plan.language,
-                            target_language: run_plan.target_language,
-                            family,
-                            ..Default::default()
-                        };
-
-                        debug!(
-                            "transcribe-cpp run: task={:?}, language={:?}, initial_prompt={}",
-                            run_options.task,
-                            run_options.language,
-                            run_options.family.is_some()
-                        );
-
-                        session
-                            .run(&audio, &run_options)
-                            .map(|t| {
-                                // Whisper's audio-based LID (auto mode only;
-                                // `None` when a language hint was passed).
-                                model_detected_language = t.language;
-                                t.text
-                            })
-                            .map_err(|e| {
-                                anyhow::anyhow!("transcribe-cpp transcription failed: {}", e)
-                            })
-                    }
-                    LoadedEngine::Parakeet(parakeet_engine) => {
-                        let params = ParakeetParams {
-                            timestamp_granularity: Some(TimestampGranularity::Segment),
-                            ..Default::default()
-                        };
-                        parakeet_engine
-                            .transcribe_with(&audio, &params)
-                            .map(|r| r.text)
-                            .map_err(|e| anyhow::anyhow!("Parakeet transcription failed: {}", e))
-                    }
-                    LoadedEngine::Moonshine(moonshine_engine) => moonshine_engine
-                        .transcribe(&audio, &TranscribeOptions::default())
-                        .map(|r| r.text)
-                        .map_err(|e| anyhow::anyhow!("Moonshine transcription failed: {}", e)),
-                    LoadedEngine::MoonshineStreaming(streaming_engine) => streaming_engine
-                        .transcribe(&audio, &TranscribeOptions::default())
-                        .map(|r| r.text)
-                        .map_err(|e| {
-                            anyhow::anyhow!("Moonshine streaming transcription failed: {}", e)
-                        }),
-                    LoadedEngine::SenseVoice(sense_voice_engine) => {
-                        let language = match validated_language.as_str() {
-                            "zh" => Some("zh".to_string()),
-                            "en" => Some("en".to_string()),
-                            "ja" => Some("ja".to_string()),
-                            "ko" => Some("ko".to_string()),
-                            "yue" => Some("yue".to_string()),
-                            _ => None,
-                        };
-                        applied_language_hint = language.clone();
-                        let params = SenseVoiceParams {
-                            language,
-                            use_itn: Some(true),
-                        };
-                        sense_voice_engine
-                            .transcribe_with(&audio, &params)
-                            .map(|r| r.text)
-                            .map_err(|e| anyhow::anyhow!("SenseVoice transcription failed: {}", e))
-                    }
-                    LoadedEngine::GigaAM(gigaam_engine) => gigaam_engine
-                        .transcribe(&audio, &TranscribeOptions::default())
-                        .map(|r| r.text)
-                        .map_err(|e| anyhow::anyhow!("GigaAM transcription failed: {}", e)),
-                    LoadedEngine::Canary(canary_engine) => {
-                        output_was_translated = settings.translate_to_english;
-                        let lang = if validated_language == "auto" {
-                            None
-                        } else {
-                            Some(validated_language.clone())
-                        };
-                        applied_language_hint = lang.clone();
-                        let options = TranscribeOptions {
-                            language: lang,
-                            translate: settings.translate_to_english,
-                            ..Default::default()
-                        };
-                        canary_engine
-                            .transcribe(&audio, &options)
-                            .map(|r| r.text)
-                            .map_err(|e| anyhow::anyhow!("Canary transcription failed: {}", e))
-                    }
-                    LoadedEngine::Cohere(cohere_engine) => {
-                        let lang = if validated_language == "auto" {
-                            None
-                        } else {
-                            Some(validated_language.clone())
-                        };
-                        applied_language_hint = lang.clone();
-                        let options = TranscribeOptions {
-                            language: lang,
-                            ..Default::default()
-                        };
-                        cohere_engine
-                            .transcribe(&audio, &options)
-                            .map(|r| r.text)
-                            .map_err(|e| anyhow::anyhow!("Cohere transcription failed: {}", e))
-                    }
-                }
-            }));
-
-            let text = match transcribe_result {
+            let run = match transcribe_result {
                 Ok(inner_result) => {
                     // Success or normal error: return the engine unless a model
                     // switch/unload invalidated it while it was in use.
-                    self.return_engine(engine, &active_model);
+                    drop(lease);
                     inner_result?
                 }
                 Err(panic_payload) => {
                     // Engine panicked — do NOT put it back (it's in an unknown state).
                     // The engine is dropped here, effectively unloading it.
-                    let panic_msg = panic_payload_message(panic_payload.as_ref());
-                    error!(
-                        "Transcription engine panicked: {}. Model has been unloaded.",
-                        panic_msg
-                    );
-
-                    // Clear the model ID so it will be reloaded on next attempt
-                    {
-                        let mut current_model = self
-                            .current_model_id
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        *current_model = None;
-                    }
-
-                    let _ = self.app_handle.emit(
-                        "model-state-changed",
-                        ModelStateEvent {
-                            event_type: "unloaded".to_string(),
-                            model_id: None,
-                            model_name: None,
-                            error: Some(format!("Engine panicked: {}", panic_msg)),
-                        },
-                    );
-
+                    let panic_msg = self.discard_panicked_engine(lease, panic_payload.as_ref());
                     return Err(anyhow::anyhow!(
                         "Transcription engine panicked: {}. The model has been unloaded and will reload on next attempt.",
                         panic_msg
@@ -1484,15 +1628,15 @@ impl TranscriptionManager {
             let output_language = with_model_detected_language(
                 resolve_output_language_evidence(
                     &settings,
-                    applied_language_hint.as_deref(),
+                    run.applied_language_hint.as_deref(),
                     &model_languages,
-                    output_was_translated,
+                    run.output_was_translated,
                 ),
-                model_detected_language,
+                run.detected_language,
             );
             debug!("Output language evidence: {:?}", output_language);
 
-            (text, output_language, model_languages)
+            (run.text, output_language, model_languages)
         };
 
         // Apply fuzzy word correction if custom words are configured — UNLESS the
@@ -1540,6 +1684,191 @@ impl TranscriptionManager {
 
         Ok(final_result)
     }
+}
+
+/// What a batch run needs to know about the loaded model and the settings.
+struct EngineRunRequest<'a> {
+    settings: &'a AppSettings,
+    /// The language intent resolved for this model.
+    language: &'a str,
+    /// The loaded transcribe-cpp model is whisper-family (takes an initial
+    /// prompt through the whisper run extension).
+    model_is_whisper: bool,
+    model_supports_translate: bool,
+    model_languages: &'a [String],
+}
+
+/// Raw result of one engine run, plus the evidence needed to resolve the
+/// output language.
+struct EngineRunOutput {
+    text: String,
+    output_was_translated: bool,
+    applied_language_hint: Option<String>,
+    /// Whisper's audio-based LID (auto mode only).
+    detected_language: Option<String>,
+}
+
+impl EngineRunOutput {
+    fn preview_text(self, settings: &AppSettings, model_languages: &[String]) -> String {
+        let evidence = with_model_detected_language(
+            resolve_output_language_evidence(
+                settings,
+                self.applied_language_hint.as_deref(),
+                model_languages,
+                self.output_was_translated,
+            ),
+            self.detected_language,
+        );
+        PreviewScript::new(settings.chinese_script, &evidence)
+            .convert("", self.text.trim(), model_languages)
+            .1
+    }
+}
+
+/// Run one batch transcription on the loaded engine. Shared by the final pass
+/// ([`TranscriptionManager::transcribe`]) and the live preview, so the preview
+/// decodes with the same options as the text that gets pasted.
+fn run_engine(
+    engine: &mut LoadedEngine,
+    audio: &[f32],
+    req: &EngineRunRequest,
+) -> Result<EngineRunOutput> {
+    let settings = req.settings;
+    let mut output_was_translated = false;
+    let mut applied_language_hint: Option<String> = None;
+    let mut model_detected_language: Option<String> = None;
+    let text = match engine {
+        LoadedEngine::TranscribeCpp(session) => {
+            // Custom words become the initial prompt ONLY for models
+            // that accept one (whisper family). Attaching the
+            // whisper run extension to a non-whisper arch is rejected
+            // with INVALID_ARG, so skip it there and let the fuzzy
+            // post-correction handle custom words instead.
+            let family = if settings.custom_words.is_empty() || !req.model_is_whisper {
+                None
+            } else {
+                Some(RunExtension::Whisper(WhisperRunOptions {
+                    initial_prompt: Some(settings.custom_words.join(", ")),
+                    ..Default::default()
+                }))
+            };
+
+            let run_plan = transcribe_cpp_run_plan(
+                settings.translate_to_english,
+                req.language,
+                req.model_languages,
+                req.model_supports_translate,
+            );
+            output_was_translated = run_plan.target_language.as_deref() == Some("en");
+            applied_language_hint = run_plan.language.clone();
+
+            let run_options = RunOptions {
+                task: run_plan.task,
+                language: run_plan.language,
+                target_language: run_plan.target_language,
+                family,
+                ..Default::default()
+            };
+
+            debug!(
+                "transcribe-cpp run: task={:?}, language={:?}, initial_prompt={}",
+                run_options.task,
+                run_options.language,
+                run_options.family.is_some()
+            );
+
+            session
+                .run(audio, &run_options)
+                .map(|t| {
+                    // Whisper's audio-based LID (auto mode only;
+                    // `None` when a language hint was passed).
+                    model_detected_language = t.language;
+                    t.text
+                })
+                .map_err(|e| anyhow::anyhow!("transcribe-cpp transcription failed: {}", e))
+        }
+        LoadedEngine::Parakeet(parakeet_engine) => {
+            let params = ParakeetParams {
+                timestamp_granularity: Some(TimestampGranularity::Segment),
+                ..Default::default()
+            };
+            parakeet_engine
+                .transcribe_with(audio, &params)
+                .map(|r| r.text)
+                .map_err(|e| anyhow::anyhow!("Parakeet transcription failed: {}", e))
+        }
+        LoadedEngine::Moonshine(moonshine_engine) => moonshine_engine
+            .transcribe(audio, &TranscribeOptions::default())
+            .map(|r| r.text)
+            .map_err(|e| anyhow::anyhow!("Moonshine transcription failed: {}", e)),
+        LoadedEngine::MoonshineStreaming(streaming_engine) => streaming_engine
+            .transcribe(audio, &TranscribeOptions::default())
+            .map(|r| r.text)
+            .map_err(|e| anyhow::anyhow!("Moonshine streaming transcription failed: {}", e)),
+        LoadedEngine::SenseVoice(sense_voice_engine) => {
+            let language = match req.language {
+                "zh" => Some("zh".to_string()),
+                "en" => Some("en".to_string()),
+                "ja" => Some("ja".to_string()),
+                "ko" => Some("ko".to_string()),
+                "yue" => Some("yue".to_string()),
+                _ => None,
+            };
+            applied_language_hint = language.clone();
+            let params = SenseVoiceParams {
+                language,
+                use_itn: Some(true),
+            };
+            sense_voice_engine
+                .transcribe_with(audio, &params)
+                .map(|r| r.text)
+                .map_err(|e| anyhow::anyhow!("SenseVoice transcription failed: {}", e))
+        }
+        LoadedEngine::GigaAM(gigaam_engine) => gigaam_engine
+            .transcribe(audio, &TranscribeOptions::default())
+            .map(|r| r.text)
+            .map_err(|e| anyhow::anyhow!("GigaAM transcription failed: {}", e)),
+        LoadedEngine::Canary(canary_engine) => {
+            output_was_translated = settings.translate_to_english;
+            let lang = if req.language == "auto" {
+                None
+            } else {
+                Some(req.language.to_string())
+            };
+            applied_language_hint = lang.clone();
+            let options = TranscribeOptions {
+                language: lang,
+                translate: settings.translate_to_english,
+                ..Default::default()
+            };
+            canary_engine
+                .transcribe(audio, &options)
+                .map(|r| r.text)
+                .map_err(|e| anyhow::anyhow!("Canary transcription failed: {}", e))
+        }
+        LoadedEngine::Cohere(cohere_engine) => {
+            let lang = if req.language == "auto" {
+                None
+            } else {
+                Some(req.language.to_string())
+            };
+            applied_language_hint = lang.clone();
+            let options = TranscribeOptions {
+                language: lang,
+                ..Default::default()
+            };
+            cohere_engine
+                .transcribe(audio, &options)
+                .map(|r| r.text)
+                .map_err(|e| anyhow::anyhow!("Cohere transcription failed: {}", e))
+        }
+    }?;
+    Ok(EngineRunOutput {
+        text,
+        output_was_translated,
+        applied_language_hint,
+        detected_language: model_detected_language,
+    })
 }
 
 struct StreamPerf {
@@ -1934,23 +2263,6 @@ fn cpp_translation_task(
     }
 }
 
-/// Drain a stream command channel, ignoring fed audio, until the caller
-/// finalizes or cancels. Used when streaming can't actually run (model not
-/// loaded / not streaming-capable) so the finalize handshake still completes
-/// and the caller falls back to batch transcription.
-fn drain_until_finalize(rx: mpsc::Receiver<StreamCmd>) {
-    while let Ok(cmd) = rx.recv() {
-        match cmd {
-            StreamCmd::Feed(_) => {}
-            StreamCmd::Finalize(reply) => {
-                let _ = reply.send(None);
-                break;
-            }
-            StreamCmd::Cancel => break,
-        }
-    }
-}
-
 /// Initialize the transcribe-cpp native backend once at startup: route native +
 /// ggml diagnostics into the `log` facade and register compute backend modules.
 /// In a static build (macOS Metal) `init_backends_default` is a harmless no-op;
@@ -2238,6 +2550,161 @@ mod tests {
 
     fn languages(codes: &[&str]) -> Vec<String> {
         codes.iter().map(|code| (*code).to_string()).collect()
+    }
+
+    #[test]
+    fn live_preview_release_stops_audio_and_only_accepts_the_final_text() {
+        let router = StreamRouter::new();
+        let token = CancelToken::new();
+        let (id, worker) = router.open(Some(token.clone())).unwrap();
+        router.feed(&[0.0]);
+        assert!(matches!(worker.try_recv(), Ok(StreamCmd::Feed(_))));
+        assert_eq!(router.dispatch(id, || Some("checkout")), Some("checkout"));
+        assert_eq!(
+            router.stop_preview(|released| assert_eq!(released, id)),
+            Some(id)
+        );
+        assert_eq!(router.dispatch(id, || Some("late checkout")), None);
+        assert!(!router.is_current(id));
+        assert!(token.is_cancelled());
+        router.feed(&[1.0]);
+        assert!(matches!(
+            worker.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        assert!(router.take_stream().is_none());
+        let route = router.route.lock().unwrap();
+        let route = route.as_ref().unwrap();
+        assert!(!route.accepts_text(id, false));
+        assert!(route.accepts_text(id, true));
+    }
+
+    #[test]
+    fn live_preview_cancelled_worker_cannot_publish_or_close_the_next_route() {
+        let router = StreamRouter::new();
+        let old_token = CancelToken::new();
+        let (old_id, _) = router.open(Some(old_token.clone())).unwrap();
+        router.cancel();
+        let (new_id, worker) = router.open(Some(CancelToken::new())).unwrap();
+        assert!(old_token.is_cancelled());
+        assert_eq!(router.dispatch(old_id, || Some("stale decode")), None);
+        assert_eq!(
+            router.dispatch(new_id, || Some("new decode")),
+            Some("new decode")
+        );
+        router.finish_feeds(old_id);
+        router.feed(&[1.0]);
+        assert!(matches!(worker.try_recv(), Ok(StreamCmd::Feed(pcm)) if pcm == [1.0]));
+        let route = router.route.lock().unwrap();
+        let route = route.as_ref().unwrap();
+        assert!(route.accepts_text(new_id, false));
+        assert!(!route.accepts_text(old_id, false));
+        assert!(!route.accepts_text(old_id, true));
+    }
+
+    #[test]
+    fn a_cold_loaded_stream_starts_after_release_but_not_after_cancel() {
+        let router = StreamRouter::new();
+        let (id, _worker) = router.open(None).unwrap();
+        assert!(router.is_current(id));
+        assert!(router.take_stream().is_some());
+        assert!(router.is_current(id));
+
+        router.cancel();
+        let (new_id, _worker) = router.open(None).unwrap();
+        assert_eq!(router.dispatch(id, || Some("stale checkout")), None);
+        assert!(!router.is_current(id));
+        assert!(router.is_current(new_id));
+    }
+
+    fn loaded_slot() -> EngineSlot<()> {
+        EngineSlot {
+            model_id: Some("model".into()),
+            engine: Some(()),
+            ..EngineSlot::default()
+        }
+    }
+
+    #[test]
+    fn only_the_released_recording_waits_for_its_preview_and_keeps_the_model() {
+        let mut slot = loaded_slot();
+        slot.check_out(Checkout::Preview(1)).unwrap();
+        slot.begin_handoff(1);
+
+        assert!(slot.must_wait(Checkout::Recording(Some(1))));
+        for other in [
+            Checkout::Immediate,
+            Checkout::Recording(None),
+            Checkout::Recording(Some(2)),
+        ] {
+            assert!(!slot.must_wait(other));
+        }
+
+        assert!(slot.check_in(0, Some(1), Some(())).is_none());
+        assert!(!slot.must_wait(Checkout::Recording(Some(1))));
+        assert!(slot.check_out(Checkout::Immediate).is_err());
+        assert!(slot.check_out(Checkout::Recording(Some(2))).is_err());
+        assert!(!slot.may_unload_immediately());
+
+        slot.check_out(Checkout::Recording(Some(1))).unwrap();
+        slot.check_in(0, None, Some(()));
+        assert!(slot.may_unload_immediately());
+    }
+
+    #[test]
+    fn a_cancelled_recordings_preview_never_delays_the_next_one() {
+        let mut slot = loaded_slot();
+        slot.check_out(Checkout::Preview(1)).unwrap();
+        slot.end_handoff();
+        slot.begin_handoff(2);
+
+        assert!(!slot.must_wait(Checkout::Recording(Some(2))));
+        assert!(slot.check_out(Checkout::Recording(Some(2))).is_err());
+        assert!(slot.may_unload_immediately());
+        slot.check_in(0, Some(1), Some(()));
+        slot.check_out(Checkout::Recording(Some(2))).unwrap();
+    }
+
+    #[test]
+    fn a_release_between_previews_holds_the_model_until_cancelled() {
+        let mut slot = loaded_slot();
+        slot.begin_handoff(1);
+        assert!(slot.check_out(Checkout::Immediate).is_err());
+        assert!(!slot.may_unload_immediately());
+        slot.end_handoff();
+        assert!(slot.may_unload_immediately());
+        slot.check_out(Checkout::Immediate).unwrap();
+    }
+
+    #[test]
+    fn live_preview_uses_each_decodes_language_without_changing_committed_words() {
+        use crate::atype::live_preview::Window;
+
+        let settings = AppSettings {
+            chinese_script: ChineseScript::Traditional,
+            selected_language: "auto".into(),
+            ..crate::settings::get_default_settings()
+        };
+        let languages = languages(&["en", "zh"]);
+        let decode = |language: &str| {
+            EngineRunOutput {
+                text: "我们开会".into(),
+                output_was_translated: false,
+                applied_language_hint: None,
+                detected_language: Some(language.into()),
+            }
+            .preview_text(&settings, &languages)
+        };
+
+        let mut window = Window::default();
+        window.push(&vec![0.; 16_000 * 15]);
+        window.apply(Some(&decode("en")));
+        window.push(&vec![0.; 16_000]);
+        window.apply(Some(&decode("en")));
+        assert_eq!(window.text(), ("我们开会".into(), "我们开会".into()));
+        window.push(&vec![0.; 16_000]);
+        window.apply(Some(&decode("zh")));
+        assert_eq!(window.text(), ("我们开会".into(), "我們開會".into()));
     }
 
     #[test]

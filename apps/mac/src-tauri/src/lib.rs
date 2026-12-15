@@ -786,6 +786,8 @@ pub fn run(cli_args: CliArgs) {
             atype::commands::open_brain_dir,
             atype::commands::get_style_rotation,
             atype::commands::set_style_rotation,
+            atype::commands::get_live_preview,
+            atype::commands::set_live_preview,
             atype::commands::atype_polish,
         ])
         .events(collect_events![

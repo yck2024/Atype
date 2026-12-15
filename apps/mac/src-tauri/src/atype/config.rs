@@ -6,10 +6,14 @@
 use log::warn;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::AppHandle;
 
 pub const FILE_NAME: &str = "atype.json";
+
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
 /// Default second-brain folder inside iCloud Drive, next to the other
 /// services' data in `service-db`.
@@ -54,6 +58,11 @@ pub struct AtypeConfig {
     /// `style::MAX_ROTATION`). Mac only; not shared with the iPhone. Edited
     /// with `set_style_rotation`, not `set_atype_config`.
     pub style_rotation: Vec<String>,
+    /// While recording, show the words recognised so far on the Live
+    /// recording card, for models that do not stream (see
+    /// `atype::live_preview`). Mac only. Edited with `set_live_preview`, not
+    /// `set_atype_config`.
+    pub live_preview: bool,
 }
 
 impl Default for AtypeConfig {
@@ -71,6 +80,7 @@ impl Default for AtypeConfig {
             shared_synced_at: None,
             shared_command_prompt_id: None,
             style_rotation: super::style::default_rotation(),
+            live_preview: true,
         }
     }
 }
@@ -87,44 +97,72 @@ pub fn load(app: &AppHandle) -> AtypeConfig {
     let Some(path) = path(app) else {
         return AtypeConfig::default();
     };
-    match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+    let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_path(&path)
+}
+
+pub fn update<T>(app: &AppHandle, edit: impl FnOnce(&mut AtypeConfig) -> T) -> Result<T, String> {
+    let path = path(app).ok_or_else(|| "Atype: could not resolve settings path".to_string())?;
+    update_path(&path, edit)
+}
+
+pub(super) fn update_path<T>(
+    path: &Path,
+    edit: impl FnOnce(&mut AtypeConfig) -> T,
+) -> Result<T, String> {
+    let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let describe = |e: io::Error| format!("Atype: {}: {e}", path.display());
+    let old = read_path(path).map_err(describe)?;
+    let mut new = old.clone().unwrap_or_default();
+    let result = edit(&mut new);
+    if old.as_ref() != Some(&new) {
+        save_path(path, &new).map_err(describe)?;
+    }
+    Ok(result)
+}
+
+fn read_path(path: &Path) -> io::Result<Option<AtypeConfig>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(io::Error::other),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn load_path(path: &Path) -> AtypeConfig {
+    match read_path(path) {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => {
+            let cfg = AtypeConfig::default();
+            if let Err(e) = save_path(path, &cfg) {
+                warn!("Atype: could not write {}: {}", path.display(), e);
+            }
+            cfg
+        }
+        Err(e) => {
             warn!(
-                "Atype: {} is not valid, using defaults: {}",
+                "Atype: could not read {}, using defaults: {}",
                 path.display(),
                 e
             );
             AtypeConfig::default()
-        }),
-        Err(_) => {
-            let cfg = AtypeConfig::default();
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(text) = serde_json::to_string_pretty(&cfg) {
-                let _ = std::fs::write(&path, text + "\n");
-            }
-            cfg
         }
     }
 }
 
-/// Write `atype.json` (pretty JSON). Errors are logged, not returned.
-pub fn save(app: &AppHandle, cfg: &AtypeConfig) {
-    let Some(path) = path(app) else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    match serde_json::to_string_pretty(cfg) {
-        Ok(text) => {
-            if let Err(e) = std::fs::write(&path, text + "\n") {
-                warn!("Atype: could not write {}: {}", path.display(), e);
-            }
-        }
-        Err(e) => warn!("Atype: could not serialize config: {}", e),
-    }
+fn save_path(path: &Path, cfg: &AtypeConfig) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Settings path has no parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(temp.as_file_mut(), cfg).map_err(io::Error::other)?;
+    temp.write_all(b"\n")?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 fn expand_home(p: &str) -> PathBuf {
@@ -167,6 +205,32 @@ mod tests {
             serde_json::from_str(r#"{"llm_timeout_ms": 1000, "future_field": 1}"#).unwrap();
         assert_eq!(cfg.llm_timeout_ms, 1000);
         assert!(cfg.zh_post_enabled);
+    }
+
+    #[test]
+    fn live_preview_write_reports_failure_without_overwriting_unreadable_settings() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let contents = b"{\"profile\":\"keep me\",";
+        std::fs::write(&path, contents).unwrap();
+        assert!(update_path(&path, |cfg| cfg.live_preview = false).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), contents);
+    }
+
+    #[test]
+    fn reading_live_preview_tells_an_old_file_from_an_unreadable_one() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let read = || update_path(&path, |cfg| cfg.live_preview);
+
+        std::fs::write(&path, r#"{"zh_post_enabled":true}"#).unwrap();
+        assert_eq!(read(), Ok(true));
+        std::fs::write(
+            &path,
+            r#"{"live_preview":false,"command_timeout_ms":"slow"}"#,
+        )
+        .unwrap();
+        assert!(read().is_err());
     }
 
     #[test]

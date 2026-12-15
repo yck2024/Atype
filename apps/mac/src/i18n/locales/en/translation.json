@@ -416,12 +416,16 @@
       "overlay": {
         "style": {
           "title": "Overlay",
-          "description": "Choose the recording overlay: None hides it, Minimal shows a compact pill, Live shows transcription in real time as you speak (streaming-capable models only — look for the Streaming badge in the model picker). On Linux 'None' is recommended.",
+          "description": "Choose the recording overlay: None hides it, Minimal shows a compact pill, Live shows the words in real time as you speak. On Linux 'None' is recommended.",
           "options": {
             "none": "None",
             "minimal": "Minimal",
             "live": "Live"
           }
+        },
+        "livePreview": {
+          "title": "Live Preview for Non-Streaming Models",
+          "description": "On the Live overlay, preview words as you speak with a model that doesn’t support streaming. This setting doesn’t affect models with native streaming. The pasted text still comes from the full transcription after you release the key. A slow model updates the preview less often; if it can’t be interrupted, the preview stops and keeps the words already shown."
         },
         "position": {
           "title": "Overlay Position",
