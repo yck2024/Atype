@@ -380,6 +380,7 @@ pub(crate) async fn process_transcription_output(
     let llm_timeout_ms = crate::atype::prompt_for_call(&mut settings, &atype_cfg, command);
     crate::atype::add_known_terms(&mut settings, &atype_cfg.dictionary);
     crate::atype::add_profile(&mut settings, &atype_cfg.profile);
+    crate::atype::add_japanese_guard(&mut settings, &final_text);
     if post_process {
         let budget = std::time::Duration::from_millis(llm_timeout_ms.max(1));
         let outcome =
@@ -412,9 +413,9 @@ pub(crate) async fn process_transcription_output(
     }
 
     if atype_cfg.zh_post_enabled {
-        final_text = crate::atype::zh_post::polish(&final_text);
+        final_text = crate::atype::zh_post::polish_for(&final_text, &settings.selected_language);
         if let Some(text) = post_processed_text.as_mut() {
-            *text = crate::atype::zh_post::polish(text);
+            *text = crate::atype::zh_post::polish_for(text, &settings.selected_language);
         }
     }
 

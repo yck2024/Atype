@@ -195,11 +195,22 @@ pub fn get_atype_stats(app: AppHandle) -> Result<AtypeStats, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn atype_polish(app: AppHandle, text: String) -> String {
-    local_polish(&text, &config::load(&app).dictionary)
+    local_polish(
+        &text,
+        &config::load(&app).dictionary,
+        &crate::settings::get_settings(&app).selected_language,
+    )
 }
 
-fn local_polish(text: &str, dictionary: &[super::dictionary::DictEntry]) -> String {
-    super::zh_post::polish(&super::dictionary::apply(text, dictionary))
+fn local_polish(
+    text: &str,
+    dictionary: &[super::dictionary::DictEntry],
+    selected_language: &str,
+) -> String {
+    super::zh_post::polish_for(
+        &super::dictionary::apply(text, dictionary),
+        selected_language,
+    )
 }
 
 fn count_chars(text: &str) -> u64 {
@@ -420,13 +431,13 @@ mod tests {
     #[test]
     fn polish_command_wraps_zh_post() {
         assert_eq!(
-            local_polish("我们明天下午3:30开会,地点在Costco旁边.", &[]),
+            local_polish("我们明天下午3:30开会,地点在Costco旁边.", &[], "auto"),
             "我們明天下午 3:30 開會，地點在 Costco 旁邊。"
         );
         let dict = [super::super::dictionary::DictEntry {
             term: "iCloud".into(),
             aliases: vec!["iclo".into()],
         }];
-        assert_eq!(local_polish("存在iclo上", &dict), "存在 iCloud 上");
+        assert_eq!(local_polish("存在iclo上", &dict, "auto"), "存在 iCloud 上");
     }
 }

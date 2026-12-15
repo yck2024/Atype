@@ -7,6 +7,8 @@
 //!   LLM time budget from [`config::AtypeConfig::llm_timeout_ms`]
 //! - `lib.rs` setup → [`init`] (second-brain listener)
 //! - `lib.rs` `collect_commands!` → [`commands`] (the 個人化 settings page)
+//! - `actions::process_transcription_output` → [`add_japanese_guard`] (Japanese
+//!   stays Japanese: [`japanese`] replaces the Chinese layer for Japanese)
 //! - `--polish TEXT` on the CLI → [`zh_post::polish`]
 //! - Keyboard backends → [`hotkey`] (macOS F1/F2 compatibility)
 //! - Shift+F2 AI style rotation → [`style`]
@@ -21,6 +23,7 @@ pub mod config;
 pub mod defaults;
 pub mod dictionary;
 pub mod hotkey;
+pub mod japanese;
 pub mod live_preview;
 pub mod prompts;
 pub mod shared;
@@ -252,6 +255,18 @@ pub fn add_profile(settings: &mut crate::settings::AppSettings, profile: &str) {
     append_to_selected_prompt(settings, &block);
 }
 
+/// When the dictation is Japanese (it has hiragana, or the language setting is
+/// Japanese), tell the LLM to keep it
+/// Japanese. The presets ask for Taiwan Traditional Chinese, which the model
+/// otherwise applies to Japanese kanji (本当 → 本當). Chinese input gets no
+/// extra text. The stored prompt is not changed.
+pub fn add_japanese_guard(settings: &mut crate::settings::AppSettings, transcription: &str) {
+    if !japanese::is_japanese(transcription, &settings.selected_language) {
+        return;
+    }
+    append_to_selected_prompt(settings, japanese::PROMPT_GUARD);
+}
+
 fn append_to_selected_prompt(settings: &mut crate::settings::AppSettings, block: &str) {
     let Some(id) = settings.post_process_selected_prompt_id.clone() else {
         return;
@@ -342,6 +357,41 @@ mod tests {
         ));
         assert!(take_command_upgrade());
         assert!(!take_command_upgrade());
+    }
+
+    #[test]
+    fn japanese_input_gets_the_guard_and_chinese_input_does_not() {
+        let selected = |s: &crate::settings::AppSettings| {
+            s.post_process_prompts
+                .iter()
+                .find(|p| Some(&p.id) == s.post_process_selected_prompt_id.as_ref())
+                .unwrap()
+                .prompt
+                .clone()
+        };
+        let mut settings = crate::settings::get_default_settings();
+        prompts::add_missing(&mut settings.post_process_prompts);
+        settings.post_process_selected_prompt_id = Some(prompts::CLEANUP_ID.into());
+        let base = selected(&settings);
+
+        add_japanese_guard(&mut settings, "我們明天下午開會");
+        add_japanese_guard(&mut settings, "本當");
+        assert_eq!(selected(&settings), base, "Chinese prompt must not change");
+
+        add_japanese_guard(&mut settings, "我喜欢吃ラーメン");
+        assert_eq!(selected(&settings), base, "katakana alone is not Japanese");
+
+        add_japanese_guard(&mut settings, "本当に会議があるの");
+        let ja = selected(&settings);
+        assert!(ja.starts_with(&base));
+        assert!(ja.contains("<japanese_input>") && ja.contains("不要換成繁體中文字形"));
+
+        let mut ja_setting = crate::settings::get_default_settings();
+        prompts::add_missing(&mut ja_setting.post_process_prompts);
+        ja_setting.post_process_selected_prompt_id = Some(prompts::CLEANUP_ID.into());
+        ja_setting.selected_language = "ja".into();
+        add_japanese_guard(&mut ja_setting, "本当");
+        assert!(selected(&ja_setting).contains("<japanese_input>"));
     }
 
     #[test]

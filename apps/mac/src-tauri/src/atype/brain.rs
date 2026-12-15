@@ -36,7 +36,11 @@ pub fn init(app: &AppHandle) {
         let Some(dir) = super::config::brain_dir(&handle, &cfg) else {
             return;
         };
-        let text = pasted_text(&entry, &cfg);
+        let text = pasted_text(
+            &entry,
+            &cfg,
+            &crate::settings::get_settings(&handle).selected_language,
+        );
         match append(&dir, &entry, kind, &text) {
             Ok(()) => debug!(
                 "Atype brain: {} entry {} → {}",
@@ -62,7 +66,11 @@ fn local_time(ts: i64) -> DateTime<Local> {
 /// What was actually pasted: the LLM result when there is one, otherwise the
 /// raw transcription after the same local steps the paste got (dictionary,
 /// then the Chinese layer when it is on).
-pub fn pasted_text(entry: &HistoryEntry, cfg: &super::config::AtypeConfig) -> String {
+pub fn pasted_text(
+    entry: &HistoryEntry,
+    cfg: &super::config::AtypeConfig,
+    selected_language: &str,
+) -> String {
     if let Some(t) = entry
         .post_processed_text
         .as_deref()
@@ -72,7 +80,7 @@ pub fn pasted_text(entry: &HistoryEntry, cfg: &super::config::AtypeConfig) -> St
     }
     let t = super::dictionary::apply(&entry.transcription_text, &cfg.dictionary);
     if cfg.zh_post_enabled {
-        super::zh_post::polish(&t)
+        super::zh_post::polish_for(&t, selected_language)
     } else {
         t
     }
@@ -149,7 +157,7 @@ mod tests {
     #[test]
     fn jsonl_prefers_polished_text_and_keeps_raw() {
         let e = entry("呃我想說", Some("我想說"));
-        let line = jsonl_line(&e, "added", &pasted_text(&e, &Default::default()));
+        let line = jsonl_line(&e, "added", &pasted_text(&e, &Default::default(), "auto"));
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["text"], "我想說");
         assert_eq!(v["raw"], "呃我想說");
@@ -172,7 +180,7 @@ mod tests {
     fn without_llm_the_brain_gets_the_pasted_text_not_the_raw() {
         let cfg = super::super::config::AtypeConfig::default();
         assert_eq!(
-            pasted_text(&entry("AI沒有生效嗎?", None), &cfg),
+            pasted_text(&entry("AI沒有生效嗎?", None), &cfg, "auto"),
             "AI 沒有生效嗎？"
         );
     }
