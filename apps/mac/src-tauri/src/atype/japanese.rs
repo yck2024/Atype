@@ -157,7 +157,7 @@ fn japanese_punct(text: &str) -> String {
         let next = chars[i + 1..].iter().copied().find(|n| !n.is_whitespace());
         let prev_alnum = prev.is_some_and(|p| p.is_ascii_alphanumeric());
         let next_alnum = chars.get(i + 1).is_some_and(|n| n.is_ascii_alphanumeric());
-        let at_boundary = prev.is_some_and(is_cjk) || next.is_none_or(is_cjk);
+        let at_boundary = prev.is_some_and(is_cjk) || next.is_some_and(is_cjk);
         let glued = prev_alnum && next_alnum;
 
         let replacement = match c {
@@ -254,6 +254,21 @@ mod tests {
             "時間は3:30です、よろしく"
         );
         assert_eq!(polish("これは 本當 ですか !"), "これは 本当 ですか！");
+    }
+
+    #[test]
+    fn english_text_under_the_ja_setting_keeps_its_punctuation() {
+        use crate::atype::zh_post::polish_for;
+        assert_eq!(polish_for("Is it ready?", "ja"), "Is it ready?");
+        assert_eq!(polish_for("Thanks.", "ja"), "Thanks.");
+        assert_eq!(
+            polish_for("Wow! Great, thanks.", "ja"),
+            "Wow! Great, thanks."
+        );
+        assert_eq!(
+            polish_for("ありがとう. Thanks.", "ja"),
+            "ありがとう。Thanks."
+        );
     }
 
     #[test]
