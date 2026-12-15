@@ -246,7 +246,13 @@
         "remove": "Remove",
         "empty": "No entries yet. For a Chinese term the correct spelling is enough: same-sounding mistakes are fixed automatically. For English terms, list the misheard spellings.",
         "summary": "{{count}} entries",
-        "edit": "Edit dictionary…"
+        "edit": "Edit dictionary…",
+        "importCsv": "Import CSV…",
+        "exportCsv": "Export CSV…",
+        "csvFilter": "CSV file",
+        "imported": "Imported: {{terms}} new terms, {{aliases}} new misspellings",
+        "exported": "Exported {{count}} terms",
+        "csvHint": "In the CSV, the first column is the correct spelling and the other columns are misspellings (several in one cell separated by 、 or ;). Importing only adds; nothing is deleted."
       },
       "brain": {
         "title": "Second Brain",
@@ -282,6 +288,20 @@
         "zhPost": {
           "label": "Chinese Formatting (Traditional, full-width punctuation, spacing)",
           "description": "Convert to Taiwan Traditional Chinese, use full-width punctuation and add spaces between Chinese and Latin text"
+        },
+        "fillers": {
+          "label": "Remove fillers and stutters (Chinese)",
+          "description": "Locally drops 嗯, 呃, a lone 「那個，」 and repeats like 「我我我」, so the text is clean even without AI or when AI runs out of time"
+        },
+        "shortSkip": {
+          "label": "Paste short AI-command sentences at once",
+          "description": "When the AI command's style only cleans up (整理口語, or 萬用口令 without a format), a sentence up to this length is pasted from the local result without waiting for AI. Styles that rewrite (translate, letter…) always use AI. 0 = off",
+          "value": "Up to {{count}} characters",
+          "off": "Off"
+        },
+        "appMemory": {
+          "label": "Each app remembers its AI style",
+          "description": "The AI command starts from the style last used in the app in front. Only the app's identifier and the style are stored; no text is read from other apps. {{count}} apps remembered"
         }
       },
       "tryIt": {
@@ -294,7 +314,9 @@
       "errors": {
         "save": "Could not save: {{error}}",
         "open": "Could not open folder: {{error}}",
-        "polish": "Formatting failed: {{error}}"
+        "polish": "Formatting failed: {{error}}",
+        "csv": "Dictionary file failed: {{error}}",
+        "misheard": "Could not add to the dictionary: {{error}}"
       },
       "prompts": {
         "manage": "Manage prompts…",
@@ -601,7 +623,14 @@
       "retranscribe": "Re-transcribe",
       "retranscribeError": "Failed to re-transcribe. Please try again.",
       "transcribing": "Transcribing...",
-      "transcriptionFailed": "Transcription failed. You can re-transcribe using the retry icon."
+      "transcriptionFailed": "Transcription failed. You can re-transcribe using the retry icon.",
+      "misheard": "Mark as misheard and add to the dictionary",
+      "misheardHeard": "Misheard as",
+      "misheardTerm": "Correct spelling",
+      "misheardAdd": "Add to dictionary",
+      "misheardCancel": "Cancel",
+      "misheardAdded": "Added to the dictionary: {{heard}} → {{term}}",
+      "misheardHint": "Select the misheard part of the text above first, then press this button"
     },
     "debug": {
       "title": "Debug",

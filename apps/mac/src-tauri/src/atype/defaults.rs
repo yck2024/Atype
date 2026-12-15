@@ -14,7 +14,7 @@ use log::info;
 use std::path::Path;
 use tauri::AppHandle;
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// Version 1: LLM cleanup on, Traditional output, a useful history size,
 /// no upstream "what's new" notes.
@@ -100,6 +100,12 @@ fn apply_v8(s: &mut AppSettings) {
     if let Some(default) = crate::settings::get_default_settings().bindings.remove(id) {
         s.bindings.entry(id.to_string()).or_insert(default);
     }
+}
+
+/// Version 9: refresh unedited presets again (the translate style picks its
+/// direction: Chinese → English, English → Chinese).
+pub fn apply_v9(s: &mut AppSettings) {
+    super::prompts::refresh_unedited(&mut s.post_process_prompts);
 }
 
 /// Point Reset at the new built-in default and move a binding still on the old
@@ -196,6 +202,10 @@ fn apply_pending(settings: &mut AppSettings, mut applied: u32) -> (u32, bool) {
     }
     if applied == 7 {
         apply_v8(settings);
+        applied = 8;
+    }
+    if applied == 8 {
+        apply_v9(settings);
         applied = VERSION;
     }
     (applied, moved_shortcut)
@@ -459,6 +469,25 @@ mod tests {
         s.bindings.get_mut(id).unwrap().current_binding = "option+f2".into();
         apply_v8(&mut s);
         assert_eq!(s.bindings[id].current_binding, "option+f2");
+    }
+
+    #[test]
+    fn v9_refreshes_the_translate_preset() {
+        let mut s = crate::settings::get_default_settings();
+        crate::atype::prompts::add_missing(&mut s.post_process_prompts);
+        let old = crate::atype::prompts::previous();
+        let id = crate::atype::prompts::TRANSLATE_ID;
+        let t = s
+            .post_process_prompts
+            .iter_mut()
+            .find(|p| p.id == id)
+            .unwrap();
+        t.name = "翻成英文".into();
+        t.prompt = old[id].last().unwrap().clone();
+        assert_eq!(apply_pending(&mut s, 8), (VERSION, false));
+        let t = s.post_process_prompts.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(t.name, "翻譯（中↔英）");
+        assert!(t.prompt.contains("<target_language>"));
     }
 
     #[test]

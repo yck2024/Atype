@@ -63,6 +63,18 @@ pub struct AtypeConfig {
     /// `atype::live_preview`). Mac only. Edited with `set_live_preview`, not
     /// `set_atype_config`.
     pub live_preview: bool,
+    /// Remove spoken fillers (嗯、呃), filler-only clauses (那個，) and
+    /// stutters (我我我) from Chinese transcriptions, locally, before the LLM
+    /// (see `zh_post::strip_fillers`).
+    pub filler_removal: bool,
+    /// An F2 sentence with at most this many letters (Chinese characters and
+    /// digits included) pastes the local result without waiting for the LLM,
+    /// when the style only cleans up. 0 = always use the LLM.
+    pub short_skip_chars: u32,
+    /// Each app remembers its last AI style (see `atype::app_style`).
+    pub app_style_memory: bool,
+    /// The remembered styles, most recent first. Managed by the app.
+    pub app_styles: Vec<super::app_style::AppStyle>,
 }
 
 impl Default for AtypeConfig {
@@ -81,6 +93,10 @@ impl Default for AtypeConfig {
             shared_command_prompt_id: None,
             style_rotation: super::style::default_rotation(),
             live_preview: true,
+            filler_removal: true,
+            short_skip_chars: 6,
+            app_style_memory: true,
+            app_styles: Vec::new(),
         }
     }
 }

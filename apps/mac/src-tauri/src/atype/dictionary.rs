@@ -217,6 +217,173 @@ pub fn known_terms_prompt(entries: &[DictEntry]) -> Option<String> {
     ))
 }
 
+// ---------------------------------------------------------------------------
+// CSV import and export, and adding one misheard spelling
+// ---------------------------------------------------------------------------
+
+/// Header row of an exported file.
+pub const CSV_HEADER: [&str; 2] = ["term", "aliases"];
+
+/// What separates aliases inside one cell (the same as the editor accepts).
+fn split_aliases(cell: &str) -> impl Iterator<Item = String> + '_ {
+    cell.split([',', '，', '、', ';', '；', '|'])
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+}
+
+fn csv_field(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) || field.starts_with(' ') || field.ends_with(' ') {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+/// The dictionary as CSV: a `term,aliases` header, then one row per term
+/// with its aliases joined by 、. Starts with a byte-order mark and uses CRLF
+/// so Excel and Numbers open the Chinese correctly.
+pub fn to_csv(entries: &[DictEntry]) -> String {
+    let mut out = String::from("\u{FEFF}");
+    out.push_str(&CSV_HEADER.join(","));
+    out.push_str("\r\n");
+    for e in entries {
+        out.push_str(&csv_field(&e.term));
+        out.push(',');
+        out.push_str(&csv_field(&e.aliases.join("、")));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Split CSV text into rows of fields (RFC 4180: quoted fields may hold
+/// commas, quotes as "" and line breaks).
+fn parse_csv(text: &str) -> Result<Vec<Vec<String>>, String> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut rows = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quoted {
+            match c {
+                '"' if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    field.push('"');
+                }
+                '"' => quoted = false,
+                _ => field.push(c),
+            }
+            continue;
+        }
+        match c {
+            '"' if field.trim().is_empty() => {
+                field.clear();
+                quoted = true;
+            }
+            ',' => row.push(std::mem::take(&mut field)),
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\n' | '\r' => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+            }
+            _ => field.push(c),
+        }
+    }
+    if quoted {
+        return Err("The CSV file has a quote that is never closed".to_string());
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// Read dictionary entries from CSV. The first column is the term; every
+/// other column holds aliases (one per column, or several separated by 、 ,
+/// ; or |). A first row whose first cell is `term` (or 詞／詞彙) is a header.
+/// Blank rows are skipped. The result is sanitized.
+pub fn from_csv(text: &str) -> Result<Vec<DictEntry>, String> {
+    let mut rows = parse_csv(text)?.into_iter().peekable();
+    let is_header = |row: &Vec<String>| {
+        row.first().is_some_and(|c| {
+            let c = c.trim().to_lowercase();
+            c == "term" || c == "詞" || c == "詞彙" || c == "词" || c == "词汇"
+        })
+    };
+    if rows.peek().is_some_and(is_header) {
+        rows.next();
+    }
+    let entries = rows
+        .filter_map(|row| {
+            let mut cells = row.into_iter();
+            let term = cells.next()?.trim().to_string();
+            let aliases = cells
+                .flat_map(|c| split_aliases(&c).collect::<Vec<_>>())
+                .collect();
+            Some(DictEntry { term, aliases })
+        })
+        .collect();
+    Ok(sanitize(entries))
+}
+
+/// What a merge added.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct MergeCount {
+    pub terms: u32,
+    pub aliases: u32,
+}
+
+/// Add `incoming` to `existing`: new terms go to the end, a term already
+/// there (same spelling) gets the aliases it lacks. Nothing is removed or
+/// reordered.
+pub fn merge(existing: &[DictEntry], incoming: Vec<DictEntry>) -> (Vec<DictEntry>, MergeCount) {
+    let mut out = existing.to_vec();
+    let mut count = MergeCount::default();
+    for entry in sanitize(incoming) {
+        match out.iter_mut().find(|e| e.term == entry.term) {
+            Some(e) => {
+                for a in entry.aliases {
+                    if !e.aliases.contains(&a) {
+                        e.aliases.push(a);
+                        count.aliases += 1;
+                    }
+                }
+            }
+            None => {
+                count.terms += 1;
+                count.aliases += entry.aliases.len() as u32;
+                out.push(entry);
+            }
+        }
+    }
+    (sanitize(out), count)
+}
+
+/// The user marked `heard` (a word in a past transcription) as a mishearing
+/// of `term`: add it as an alias, creating the term if needed.
+pub fn add_misheard(
+    existing: &[DictEntry],
+    term: &str,
+    heard: &str,
+) -> Result<Vec<DictEntry>, String> {
+    let (term, heard) = (term.trim(), heard.trim());
+    if term.is_empty() {
+        return Err("The correct spelling is empty".to_string());
+    }
+    let aliases = if heard.is_empty() || heard == term {
+        Vec::new()
+    } else {
+        vec![heard.to_string()]
+    };
+    let incoming = vec![DictEntry {
+        term: term.to_string(),
+        aliases,
+    }];
+    Ok(merge(existing, incoming).0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +457,95 @@ mod tests {
         assert_eq!(known_terms_prompt(&[]), None);
         let p = known_terms_prompt(&dict()).unwrap();
         assert!(p.contains("iCloud、程式碼、Typeless"));
+    }
+
+    fn entry(term: &str, aliases: &[&str]) -> DictEntry {
+        DictEntry {
+            term: term.into(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn csv_round_trip_keeps_every_entry() {
+        let entries = vec![
+            entry("iCloud", &["iclo", "i cloud"]),
+            entry("程式碼", &[]),
+            entry("Amy, Chen", &["艾咪"]),
+            entry("He said \"hi\"", &["he said hi"]),
+        ];
+        let csv = to_csv(&entries);
+        assert!(csv.starts_with("\u{FEFF}term,aliases\r\n"));
+        assert_eq!(from_csv(&csv).unwrap(), entries);
+    }
+
+    #[test]
+    fn csv_import_is_forgiving() {
+        // No header, LF line ends, aliases in several columns or one cell,
+        // blank rows and stray spaces.
+        let text =
+            "Atype,a type,A-type\n\n 程式碼 , 城市馬、成事碼 \nGitHub,\"git hub; get hub\"\n";
+        assert_eq!(
+            from_csv(text).unwrap(),
+            vec![
+                entry("Atype", &["a type", "A-type"]),
+                entry("程式碼", &["城市馬", "成事碼"]),
+                entry("GitHub", &["git hub", "get hub"]),
+            ]
+        );
+        // A Chinese header is a header too.
+        assert_eq!(
+            from_csv("詞,聽錯\r\n路易莎,路易沙\r\n").unwrap(),
+            vec![entry("路易莎", &["路易沙"])]
+        );
+        assert!(from_csv("\"broken,row\n").is_err());
+        assert_eq!(from_csv("").unwrap(), vec![]);
+    }
+
+    #[test]
+    fn merge_adds_new_terms_and_missing_aliases_only() {
+        let existing = vec![entry("iCloud", &["iclo"]), entry("程式碼", &[])];
+        let (merged, count) = merge(
+            &existing,
+            vec![
+                entry("iCloud", &["iclo", "eye cloud"]),
+                entry("Atype", &["a type"]),
+                entry("  ", &["nothing"]),
+            ],
+        );
+        assert_eq!(
+            merged,
+            vec![
+                entry("iCloud", &["iclo", "eye cloud"]),
+                entry("程式碼", &[]),
+                entry("Atype", &["a type"]),
+            ]
+        );
+        assert_eq!(
+            count,
+            MergeCount {
+                terms: 1,
+                aliases: 2
+            }
+        );
+        // Importing the same file twice adds nothing.
+        assert_eq!(merge(&merged, merged.clone()).1, MergeCount::default());
+    }
+
+    #[test]
+    fn marking_a_misheard_word_adds_an_alias() {
+        let existing = vec![entry("程式碼", &["城市馬"])];
+        let got = add_misheard(&existing, "程式碼", " 成事碼 ").unwrap();
+        assert_eq!(got, vec![entry("程式碼", &["城市馬", "成事碼"])]);
+        let got = add_misheard(&got, "路易莎", "路易沙").unwrap();
+        assert_eq!(got[1], entry("路易莎", &["路易沙"]));
+        // The fix works on the next dictation.
+        assert_eq!(apply("我們在路易沙見", &got), "我們在路易莎見");
+        // The heard word may equal the term (sound-only entry) or be empty.
+        assert_eq!(
+            add_misheard(&[], "Atype", "Atype").unwrap(),
+            vec![entry("Atype", &[])]
+        );
+        assert!(add_misheard(&[], " ", "x").is_err());
     }
 }

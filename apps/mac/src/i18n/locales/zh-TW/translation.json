@@ -246,7 +246,13 @@
         "remove": "刪除",
         "empty": "還沒有詞條。中文詞只要填正確寫法，同音的錯字會自動修正（例如「程式碼」會修好「城市馬」）；英文詞請把聽錯的拼法填在錯法欄。",
         "summary": "{{count}} 個詞條",
-        "edit": "編輯詞典…"
+        "edit": "編輯詞典…",
+        "importCsv": "匯入 CSV…",
+        "exportCsv": "匯出 CSV…",
+        "csvFilter": "CSV 檔",
+        "imported": "已匯入：新增 {{terms}} 個詞條、{{aliases}} 個錯法",
+        "exported": "已匯出 {{count}} 個詞條",
+        "csvHint": "CSV 第一欄是正確寫法，其餘欄是錯法（一格多個用、分隔）。匯入只會新增，不會刪掉現有詞條。"
       },
       "brain": {
         "title": "第二大腦",
@@ -282,6 +288,20 @@
         "zhPost": {
           "label": "中文排版（繁體、全形標點、中英空格）",
           "description": "轉成台灣繁體、改用全形標點，並在中英文之間加空格"
+        },
+        "fillers": {
+          "label": "去掉贅詞與口吃（中文）",
+          "description": "在本機刪掉嗯、呃、單獨的「那個，」和「我我我」這類重複，不開 AI 或 AI 逾時也乾淨"
+        },
+        "shortSkip": {
+          "label": "AI 指令短句直接貼上",
+          "description": "AI 指令的風格只是整理口語（整理口語，或萬用口令沒說格式）時，這個字數以內的短句不等 AI，直接貼本機結果。翻譯、寫信等會改寫的風格一律用 AI。0 = 關閉",
+          "value": "{{count}} 字內",
+          "off": "關閉"
+        },
+        "appMemory": {
+          "label": "每個 App 記住 AI 風格",
+          "description": "AI 指令在哪個 App 用了什麼風格，下次在那個 App 就從那個風格開始。只記 App 的識別碼與風格，不讀 App 裡的文字。已記住 {{count}} 個 App"
         }
       },
       "tryIt": {
@@ -294,7 +314,9 @@
       "errors": {
         "save": "儲存失敗：{{error}}",
         "open": "無法打開資料夾：{{error}}",
-        "polish": "排版失敗：{{error}}"
+        "polish": "排版失敗：{{error}}",
+        "csv": "詞典檔案處理失敗：{{error}}",
+        "misheard": "加入詞典失敗：{{error}}"
       },
       "prompts": {
         "manage": "管理提示詞…",
@@ -601,7 +623,14 @@
       "retranscribe": "重新轉錄",
       "retranscribeError": "重新轉錄失敗，請重試。",
       "transcribing": "轉錄中...",
-      "transcriptionFailed": "轉錄失敗。您可以使用重試圖示重新轉錄。"
+      "transcriptionFailed": "轉錄失敗。您可以使用重試圖示重新轉錄。",
+      "misheard": "標記聽錯，加入詞典",
+      "misheardHeard": "聽錯的字",
+      "misheardTerm": "正確寫法",
+      "misheardAdd": "加入詞典",
+      "misheardCancel": "取消",
+      "misheardAdded": "已加入詞典：{{heard}} → {{term}}",
+      "misheardHint": "先在上面的文字選取聽錯的部分，再按這個按鈕"
     },
     "debug": {
       "title": "偵錯",

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import { commands, events } from "@/bindings";
 import type { AtypeConfig, AtypeConfigView, AtypeStats } from "@/bindings";
@@ -41,6 +41,11 @@ const toConfig = (view: AtypeConfigView): AtypeConfig => ({
   style_rotation: [],
   // Edited with setLivePreview; the backend keeps the stored value.
   live_preview: true,
+  filler_removal: view.filler_removal,
+  short_skip_chars: view.short_skip_chars,
+  app_style_memory: view.app_style_memory,
+  // Managed by the app; the backend keeps the stored value.
+  app_styles: [],
 });
 
 const errorText = (error: unknown) =>
@@ -155,6 +160,62 @@ export const AtypeSettings: React.FC = () => {
       }
     } catch (error) {
       toast.error(t("settings.atype.errors.open", { error: errorText(error) }));
+    }
+  };
+
+  const importCsv = async () => {
+    try {
+      const path = await open({
+        multiple: false,
+        directory: false,
+        filters: [
+          {
+            name: t("settings.atype.dictionary.csvFilter"),
+            extensions: ["csv"],
+          },
+        ],
+      });
+      if (typeof path !== "string") return;
+      const result = await commands.importDictionaryCsv(path);
+      if (result.status === "ok") {
+        configRef.current = result.data.config;
+        setConfig(result.data.config);
+        toast.success(
+          t("settings.atype.dictionary.imported", {
+            terms: result.data.added.terms,
+            aliases: result.data.added.aliases,
+          }),
+        );
+      } else {
+        toast.error(t("settings.atype.errors.csv", { error: result.error }));
+      }
+    } catch (error) {
+      toast.error(t("settings.atype.errors.csv", { error: errorText(error) }));
+    }
+  };
+
+  const exportCsv = async () => {
+    try {
+      const path = await save({
+        defaultPath: "atype-dictionary.csv",
+        filters: [
+          {
+            name: t("settings.atype.dictionary.csvFilter"),
+            extensions: ["csv"],
+          },
+        ],
+      });
+      if (!path) return;
+      const result = await commands.exportDictionaryCsv(path);
+      if (result.status === "ok") {
+        toast.success(
+          t("settings.atype.dictionary.exported", { count: result.data }),
+        );
+      } else {
+        toast.error(t("settings.atype.errors.csv", { error: result.error }));
+      }
+    } catch (error) {
+      toast.error(t("settings.atype.errors.csv", { error: errorText(error) }));
     }
   };
 
@@ -274,10 +335,28 @@ export const AtypeSettings: React.FC = () => {
             className="max-w-3xl h-[min(600px,calc(100dvh-3rem))]"
             contentClassName="flex-1"
           >
-            <DictionaryEditor
-              entries={config.dictionary}
-              onSave={(dictionary) => update({ dictionary })}
-            />
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="secondary" size="sm" onClick={importCsv}>
+                  {t("settings.atype.dictionary.importCsv")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={exportCsv}
+                  disabled={config.dictionary.length === 0}
+                >
+                  {t("settings.atype.dictionary.exportCsv")}
+                </Button>
+                <span className="text-xs text-mid-gray">
+                  {t("settings.atype.dictionary.csvHint")}
+                </span>
+              </div>
+              <DictionaryEditor
+                entries={config.dictionary}
+                onSave={(dictionary) => update({ dictionary })}
+              />
+            </div>
           </Dialog>
         </SettingsGroup>
       )}
@@ -374,6 +453,37 @@ export const AtypeSettings: React.FC = () => {
                 seconds: (ms / 1000).toFixed(0),
               })
             }
+            grouped={true}
+          />
+          <Slider
+            value={config.short_skip_chars}
+            onChange={(count) => update({ short_skip_chars: count })}
+            min={0}
+            max={20}
+            step={1}
+            label={t("settings.atype.cleanup.shortSkip.label")}
+            description={t("settings.atype.cleanup.shortSkip.description")}
+            formatValue={(count) =>
+              count === 0
+                ? t("settings.atype.cleanup.shortSkip.off")
+                : t("settings.atype.cleanup.shortSkip.value", { count })
+            }
+            grouped={true}
+          />
+          <ToggleSwitch
+            checked={config.app_style_memory}
+            onChange={(enabled) => update({ app_style_memory: enabled })}
+            label={t("settings.atype.cleanup.appMemory.label")}
+            description={t("settings.atype.cleanup.appMemory.description", {
+              count: config.app_styles_count,
+            })}
+            grouped={true}
+          />
+          <ToggleSwitch
+            checked={config.filler_removal}
+            onChange={(enabled) => update({ filler_removal: enabled })}
+            label={t("settings.atype.cleanup.fillers.label")}
+            description={t("settings.atype.cleanup.fillers.description")}
             grouped={true}
           />
           <ToggleSwitch

@@ -9,7 +9,9 @@
 //! that session's style, and the rewrite uses the style showing when the
 //! recording ends ([`super::SessionStyle`]). Presses during an F1 recording
 //! or while a session processes are ignored. With AI post-processing off
-//! there is no rotation.
+//! there is no rotation. With per-app memory on, a press steps on from the
+//! style the app in front remembers and is remembered for that app
+//! ([`super::app_style`]).
 //!
 //! Hooks into Handy code (each a one-line call):
 //! - `actions::ACTION_MAP` → [`CycleStyleAction`] for the `cycle_ai_style` binding
@@ -160,7 +162,7 @@ pub(super) fn select_on_this_mac(settings: &mut AppSettings, cfg: &mut AtypeConf
 }
 
 /// Make `id` the current style on this Mac only (no iPhone push).
-fn set_current(app: &AppHandle, id: &str) -> bool {
+pub(super) fn set_current(app: &AppHandle, id: &str) -> bool {
     let mut settings = get_settings(app);
     if !settings.post_process_prompts.iter().any(|p| p.id == id) {
         warn!("Atype style: prompt '{id}' does not exist");
@@ -191,15 +193,18 @@ pub fn cycle(app: &AppHandle) {
         return;
     }
     let cfg: AtypeConfig = config::load(app);
-    let Some(step) = next(
-        &cfg.style_rotation,
-        &settings.post_process_prompts,
-        settings.post_process_selected_prompt_id.as_deref(),
-    ) else {
+    // Step on from the style the app in front remembers, if any.
+    let front = super::app_style::front_app_id();
+    let from = super::app_style::remembered(&cfg, front.as_deref(), &settings.post_process_prompts)
+        .or(settings.post_process_selected_prompt_id.as_deref());
+    let Some(step) = next(&cfg.style_rotation, &settings.post_process_prompts, from) else {
         warn!("Atype style: no prompt of the rotation exists; nothing to switch to");
         return;
     };
     if set_current(app, &step.id) {
+        if let Some(front) = front.as_deref() {
+            super::app_style::remember_for_app(app, front, &step.id);
+        }
         info!(
             "Atype style: {} ({}/{})",
             step.name, step.position, step.total
