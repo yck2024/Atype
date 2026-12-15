@@ -371,16 +371,22 @@ pub(crate) async fn process_transcription_output(
     let mut post_processed_text: Option<String> = None;
     let mut post_process_prompt: Option<String> = None;
 
-    // Atype: the personal dictionary fixes misheard terms locally first, and
-    // its terms go to the LLM as <known_terms>. The LLM gets a bounded time
-    // budget; past it, the deterministic layer below runs on the
-    // dictionary-corrected transcription and that is what gets pasted.
+    // Atype: the personal dictionary fixes misheard terms and spoken fillers
+    // go locally first, and the dictionary's terms go to the LLM as
+    // <known_terms>. The LLM gets a bounded time budget; past it, the
+    // deterministic layer below runs on the locally cleaned transcription and
+    // that is what gets pasted. A short F2 sentence in a cleanup style skips
+    // the LLM.
     let atype_cfg = crate::atype::config::load(app);
-    let mut final_text = crate::atype::dictionary::apply(transcription, &atype_cfg.dictionary);
+    let mut final_text =
+        crate::atype::local_text(transcription, &atype_cfg, &settings.selected_language);
     let llm_timeout_ms = crate::atype::prompt_for_call(&mut settings, &atype_cfg, command);
     crate::atype::add_known_terms(&mut settings, &atype_cfg.dictionary);
     crate::atype::add_profile(&mut settings, &atype_cfg.profile);
     crate::atype::add_japanese_guard(&mut settings, &final_text);
+    crate::atype::add_translate_target(&mut settings, &final_text);
+    let post_process = post_process
+        && !crate::atype::skip_llm_for_short(&settings, &atype_cfg, command, &final_text);
     if post_process {
         let budget = std::time::Duration::from_millis(llm_timeout_ms.max(1));
         let outcome =

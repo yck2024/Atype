@@ -1,7 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { readFile } from "@tauri-apps/plugin-fs";
-import { Check, Copy, FolderOpen, RotateCcw, Star, Trash2 } from "lucide-react";
+import {
+  BookPlus,
+  Check,
+  Copy,
+  FolderOpen,
+  RotateCcw,
+  Star,
+  Trash2,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -14,17 +22,20 @@ import { useOsType } from "@/hooks/useOsType";
 import { formatDateTime } from "@/utils/dateFormat";
 import { AudioPlayer, AudioPlayerGroup } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
+import { Input } from "../../ui/Input";
 import { copyToClipboard } from "./clipboard";
 
 const IconButton: React.FC<{
   onClick: () => void;
+  onMouseDown?: () => void;
   title: string;
   disabled?: boolean;
   active?: boolean;
   children: React.ReactNode;
-}> = ({ onClick, title, disabled, active, children }) => (
+}> = ({ onClick, onMouseDown, title, disabled, active, children }) => (
   <button
     onClick={onClick}
+    onMouseDown={onMouseDown}
     disabled={disabled}
     className={`p-1.5 rounded-md flex items-center justify-center transition-colors cursor-pointer disabled:cursor-not-allowed disabled:text-text/20 ${
       active
@@ -307,8 +318,65 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   const { t, i18n } = useTranslation();
   const [showCopied, setShowCopied] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  // The 「標記聽錯」 form: the misheard words and their correct spelling.
+  const [misheard, setMisheard] = useState<{
+    heard: string;
+    term: string;
+  } | null>(null);
+  const textRef = useRef<HTMLParagraphElement>(null);
+  const selectionRef = useRef("");
 
   const hasTranscription = entry.transcription_text.trim().length > 0;
+
+  // Read the selection before the click moves focus away from the text.
+  const captureSelection = () => {
+    const selection = window.getSelection();
+    const inText =
+      selection &&
+      textRef.current &&
+      selection.anchorNode &&
+      textRef.current.contains(selection.anchorNode);
+    selectionRef.current = inText ? selection.toString().trim() : "";
+  };
+
+  const openMisheard = () => {
+    if (misheard) {
+      setMisheard(null);
+      return;
+    }
+    const heard = selectionRef.current;
+    if (!heard) toast.info(t("settings.history.misheardHint"));
+    setMisheard({ heard, term: "" });
+  };
+
+  const addMisheard = async () => {
+    if (!misheard || !misheard.term.trim()) return;
+    try {
+      const result = await commands.addMisheardTerm(
+        misheard.term,
+        misheard.heard,
+      );
+      if (result.status === "ok") {
+        toast.success(
+          t("settings.history.misheardAdded", {
+            heard: misheard.heard.trim() || "—",
+            term: misheard.term.trim(),
+          }),
+        );
+        setMisheard(null);
+      } else {
+        toast.error(
+          t("settings.atype.errors.misheard", { error: result.error }),
+        );
+      }
+    } catch (error) {
+      toast.error(
+        t("settings.atype.errors.misheard", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+  };
 
   const handleLoadAudio = useCallback(
     () => getAudioUrl(entry.file_name),
@@ -370,6 +438,15 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
             )}
           </IconButton>
           <IconButton
+            onMouseDown={captureSelection}
+            onClick={openMisheard}
+            disabled={!hasTranscription || retrying}
+            active={misheard !== null}
+            title={t("settings.history.misheard")}
+          >
+            <BookPlus width={16} height={16} />
+          </IconButton>
+          <IconButton
             onClick={onToggleSaved}
             disabled={retrying}
             active={entry.saved}
@@ -411,6 +488,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
       </div>
 
       <p
+        ref={textRef}
         className={`italic text-sm pb-2 ${
           retrying
             ? ""
@@ -438,6 +516,46 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
             ? entry.transcription_text
             : t("settings.history.transcriptionFailed")}
       </p>
+
+      {misheard && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            className="w-36"
+            variant="compact"
+            value={misheard.heard}
+            placeholder={t("settings.history.misheardHeard")}
+            onChange={(e) =>
+              setMisheard({ ...misheard, heard: e.target.value })
+            }
+            onKeyDown={(e) => e.key === "Enter" && addMisheard()}
+          />
+          <span className="text-text/50">→</span>
+          <Input
+            className="w-36"
+            variant="compact"
+            value={misheard.term}
+            placeholder={t("settings.history.misheardTerm")}
+            autoFocus
+            onChange={(e) => setMisheard({ ...misheard, term: e.target.value })}
+            onKeyDown={(e) => e.key === "Enter" && addMisheard()}
+          />
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={addMisheard}
+            disabled={!misheard.term.trim()}
+          >
+            {t("settings.history.misheardAdd")}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setMisheard(null)}
+          >
+            {t("settings.history.misheardCancel")}
+          </Button>
+        </div>
+      )}
 
       <AudioPlayer onLoadRequest={handleLoadAudio} className="w-full" />
     </div>

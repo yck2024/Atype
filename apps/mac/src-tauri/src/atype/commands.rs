@@ -17,6 +17,8 @@ use tauri_plugin_opener::OpenerExt;
 pub const LLM_TIMEOUT_MIN_MS: u64 = 500;
 pub const LLM_TIMEOUT_MAX_MS: u64 = 10_000;
 pub const COMMAND_TIMEOUT_MAX_MS: u64 = 30_000;
+/// Largest short-sentence limit accepted from the settings page.
+pub const SHORT_SKIP_MAX_CHARS: u32 = 20;
 
 /// [`AtypeConfig`] plus the folder the second brain actually writes to.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Type)]
@@ -30,6 +32,11 @@ pub struct AtypeConfigView {
     pub dictionary: Vec<super::dictionary::DictEntry>,
     pub profile: String,
     pub command_timeout_ms: u64,
+    pub filler_removal: bool,
+    pub short_skip_chars: u32,
+    pub app_style_memory: bool,
+    /// Number of apps with a remembered style.
+    pub app_styles_count: u32,
     /// `brain_dir` after defaults and `~/` expansion (empty if unknown).
     pub resolved_brain_dir: String,
 }
@@ -59,6 +66,10 @@ fn view(app: &AppHandle, cfg: AtypeConfig) -> AtypeConfigView {
         dictionary: cfg.dictionary,
         profile: cfg.profile,
         command_timeout_ms: cfg.command_timeout_ms,
+        filler_removal: cfg.filler_removal,
+        short_skip_chars: cfg.short_skip_chars,
+        app_style_memory: cfg.app_style_memory,
+        app_styles_count: cfg.app_styles.len() as u32,
         resolved_brain_dir: resolved,
     }
 }
@@ -78,6 +89,8 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
     incoming.shared_command_prompt_id = stored.shared_command_prompt_id.clone();
     incoming.style_rotation = stored.style_rotation.clone();
     incoming.live_preview = stored.live_preview;
+    incoming.app_styles = stored.app_styles.clone();
+    incoming.short_skip_chars = incoming.short_skip_chars.min(SHORT_SKIP_MAX_CHARS);
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming
         .command_timeout_ms
@@ -110,6 +123,72 @@ pub fn set_atype_config(app: AppHandle, config: AtypeConfig) -> Result<AtypeConf
         super::shared::push(&app);
     }
     Ok(view(&app, config::load(&app)))
+}
+
+/// Save a new dictionary and send it to the iPhone.
+fn save_dictionary(
+    app: &AppHandle,
+    edit: impl FnOnce(
+        &[super::dictionary::DictEntry],
+    ) -> Result<Vec<super::dictionary::DictEntry>, String>,
+) -> Result<AtypeConfigView, String> {
+    let changed = config::update(app, |cfg| -> Result<bool, String> {
+        let next = edit(&cfg.dictionary)?;
+        let changed = next != cfg.dictionary;
+        cfg.dictionary = next;
+        Ok(changed)
+    })??;
+    if changed {
+        super::shared::push(app);
+    }
+    Ok(view(app, config::load(app)))
+}
+
+/// Write the dictionary to `path` as CSV (see `dictionary::to_csv`).
+/// Returns the number of terms written.
+#[tauri::command]
+#[specta::specta]
+pub fn export_dictionary_csv(app: AppHandle, path: String) -> Result<u32, String> {
+    let entries = config::load(&app).dictionary;
+    std::fs::write(&path, super::dictionary::to_csv(&entries))
+        .map_err(|e| format!("Failed to write {path}: {e}"))?;
+    Ok(entries.len() as u32)
+}
+
+/// What an import added, and the settings after it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Type)]
+pub struct DictImportView {
+    pub added: super::dictionary::MergeCount,
+    pub config: AtypeConfigView,
+}
+
+/// Merge the CSV file at `path` into the dictionary: new terms are added,
+/// known terms get the aliases they lack; nothing is removed.
+#[tauri::command]
+#[specta::specta]
+pub fn import_dictionary_csv(app: AppHandle, path: String) -> Result<DictImportView, String> {
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {path}: {e}"))?;
+    let incoming = super::dictionary::from_csv(&text)?;
+    let mut added = super::dictionary::MergeCount::default();
+    let config = save_dictionary(&app, |existing| {
+        let (merged, count) = super::dictionary::merge(existing, incoming);
+        added = count;
+        Ok(merged)
+    })?;
+    Ok(DictImportView { added, config })
+}
+
+/// The history page's 「標記聽錯」: `heard` was a mishearing of `term`.
+#[tauri::command]
+#[specta::specta]
+pub fn add_misheard_term(
+    app: AppHandle,
+    term: String,
+    heard: String,
+) -> Result<AtypeConfigView, String> {
+    save_dictionary(&app, |existing| {
+        super::dictionary::add_misheard(existing, &term, &heard)
+    })
 }
 
 /// The Shift+F2 rotation as the settings page edits it.
@@ -190,25 +269,22 @@ pub fn get_atype_stats(app: AppHandle) -> Result<AtypeStats, String> {
     Ok(aggregate(lines, Local::now()))
 }
 
-/// Run the dictionary and the deterministic Chinese layer on `text` (the
-/// "試試看" box), the same local steps a dictation gets without the LLM.
+/// Run the dictionary, the filler rules and the deterministic Chinese layer
+/// on `text` (the "試試看" box), the same local steps a dictation gets
+/// without the LLM.
 #[tauri::command]
 #[specta::specta]
 pub fn atype_polish(app: AppHandle, text: String) -> String {
     local_polish(
         &text,
-        &config::load(&app).dictionary,
+        &config::load(&app),
         &crate::settings::get_settings(&app).selected_language,
     )
 }
 
-fn local_polish(
-    text: &str,
-    dictionary: &[super::dictionary::DictEntry],
-    selected_language: &str,
-) -> String {
+fn local_polish(text: &str, cfg: &AtypeConfig, selected_language: &str) -> String {
     super::zh_post::polish_for(
-        &super::dictionary::apply(text, dictionary),
+        &super::local_text(text, cfg, selected_language),
         selected_language,
     )
 }
@@ -423,6 +499,19 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_keeps_remembered_app_styles_and_caps_the_short_limit() {
+        let mut stored = AtypeConfig::default();
+        super::super::app_style::remember(&mut stored.app_styles, "com.apple.mail", "atype_email");
+        let incoming = AtypeConfig {
+            short_skip_chars: 999,
+            ..AtypeConfig::default()
+        };
+        let cfg = sanitize(incoming, &stored);
+        assert_eq!(cfg.app_styles, stored.app_styles);
+        assert_eq!(cfg.short_skip_chars, SHORT_SKIP_MAX_CHARS);
+    }
+
+    #[test]
     fn live_preview_defaults_on_for_existing_files() {
         let cfg: AtypeConfig = serde_json::from_str(r#"{"zh_post_enabled": true}"#).unwrap();
         assert!(cfg.live_preview);
@@ -430,14 +519,21 @@ mod tests {
 
     #[test]
     fn polish_command_wraps_zh_post() {
+        let cfg = AtypeConfig::default();
         assert_eq!(
-            local_polish("我们明天下午3:30开会,地点在Costco旁边.", &[], "auto"),
+            local_polish("我们明天下午3:30开会,地点在Costco旁边.", &cfg, "auto"),
             "我們明天下午 3:30 開會，地點在 Costco 旁邊。"
         );
-        let dict = [super::super::dictionary::DictEntry {
-            term: "iCloud".into(),
-            aliases: vec!["iclo".into()],
-        }];
-        assert_eq!(local_polish("存在iclo上", &dict, "auto"), "存在 iCloud 上");
+        let cfg = AtypeConfig {
+            dictionary: vec![super::super::dictionary::DictEntry {
+                term: "iCloud".into(),
+                aliases: vec!["iclo".into()],
+            }],
+            ..AtypeConfig::default()
+        };
+        assert_eq!(
+            local_polish("嗯，存在iclo上", &cfg, "auto"),
+            "存在 iCloud 上"
+        );
     }
 }

@@ -633,7 +633,10 @@ pub fn run(cli_args: CliArgs) {
     // Atype: `--polish TEXT` exercises the deterministic Chinese layer without
     // starting the app or loading a model.
     if let Some(text) = &cli_args.polish {
-        println!("{}", atype::zh_post::polish(text));
+        println!(
+            "{}",
+            atype::zh_post::polish(&atype::zh_post::strip_fillers(text))
+        );
         return;
     }
     // Avoid ggml-metal residency-set teardown assertions when a native engine
@@ -789,6 +792,9 @@ pub fn run(cli_args: CliArgs) {
             atype::commands::get_live_preview,
             atype::commands::set_live_preview,
             atype::commands::atype_polish,
+            atype::commands::export_dictionary_csv,
+            atype::commands::import_dictionary_csv,
+            atype::commands::add_misheard_term,
         ])
         .events(collect_events![
             managers::history::HistoryUpdatePayload,

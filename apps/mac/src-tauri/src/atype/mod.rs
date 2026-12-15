@@ -16,7 +16,11 @@
 //!   the Live card while recording, see [`live_preview`])
 //! - `actions::TranscribeAction::stop` → [`end_recording`] (fixes the
 //!   session's AI style, see [`SessionStyle`])
+//! - `actions::process_transcription_output` → [`local_text`] (dictionary and
+//!   spoken fillers), [`skip_llm_for_short`] (a short F2 sentence pastes the
+//!   local result) and [`add_translate_target`] (translation direction)
 
+pub mod app_style;
 pub mod brain;
 pub mod commands;
 pub mod config;
@@ -43,6 +47,149 @@ pub fn live_preview_enabled(app: &AppHandle) -> bool {
     config::update(app, |cfg| cfg.live_preview)
         .inspect_err(|e| log::warn!("{e}"))
         .unwrap_or(false)
+}
+
+/// The local steps every transcription gets before the LLM: the personal
+/// dictionary, then (when on) spoken fillers and stutters, skipped for
+/// Japanese like the Chinese layer (`selected_language` is the language
+/// setting). Without network, key or time for the LLM, this is what gets
+/// pasted (after the Chinese layer).
+pub fn local_text(
+    transcription: &str,
+    cfg: &config::AtypeConfig,
+    selected_language: &str,
+) -> String {
+    let text = dictionary::apply(transcription, &cfg.dictionary);
+    if cfg.filler_removal {
+        zh_post::strip_fillers_for(&text, selected_language)
+    } else {
+        text
+    }
+}
+
+/// Words that make 萬用口令 do more than clean up (寫成信, 翻英文, 條列…).
+/// A short sentence with one of them still goes to the LLM.
+const SMART_FORMAT_WORDS: &[&str] = &[
+    "信",
+    "郵件",
+    "邮件",
+    "email",
+    "訊息",
+    "讯息",
+    "回覆",
+    "回复",
+    "回他",
+    "回她",
+    "幫我回",
+    "帮我回",
+    "條列",
+    "条列",
+    "重點",
+    "重点",
+    "會議",
+    "会议",
+    "待辦",
+    "待办",
+    "todo",
+    "公告",
+    "通知",
+    "正式",
+    "書面",
+    "书面",
+    "翻",
+    "英文",
+    "中文",
+];
+
+/// Characters that count toward the short-sentence limit: letters (Chinese
+/// included) and digits, not spaces or punctuation.
+fn visible_chars(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
+/// Whether a command (F2) call with style `style` may skip the LLM because
+/// `text` is at most `max_chars` long. Only plain cleanup styles qualify:
+/// 整理口語, and 萬用口令 when the sentence names no format. Any style that
+/// transforms the text (translate, letter, bullets, custom…) always gets the
+/// LLM, however short the sentence. `max_chars` 0 turns this off.
+pub fn short_enough_to_skip(style: Option<&str>, text: &str, max_chars: u32) -> bool {
+    let n = visible_chars(text);
+    if max_chars == 0 || n == 0 || n > max_chars as usize {
+        return false;
+    }
+    match style {
+        Some(prompts::CLEANUP_ID) => true,
+        Some(prompts::SMART_ID) => {
+            let lower = text.to_lowercase();
+            !SMART_FORMAT_WORDS.iter().any(|w| lower.contains(w))
+        }
+        _ => false,
+    }
+}
+
+/// [`short_enough_to_skip`] for this call (after [`prompt_for_call`] picked
+/// the style). The main hotkey (F1) is never affected.
+pub fn skip_llm_for_short(
+    settings: &crate::settings::AppSettings,
+    cfg: &config::AtypeConfig,
+    command: bool,
+    text: &str,
+) -> bool {
+    let skip = command
+        && short_enough_to_skip(
+            settings.post_process_selected_prompt_id.as_deref(),
+            text,
+            cfg.short_skip_chars,
+        );
+    if skip {
+        log::info!("Atype: short sentence; pasting the local result without the LLM");
+    }
+    skip
+}
+
+/// Which way the translate style goes for `text`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranslateTarget {
+    English,
+    Chinese,
+}
+
+impl TranslateTarget {
+    /// Mostly Chinese → English; mostly English → Chinese. Chinese
+    /// characters are weighed against English words one for one, so Chinese
+    /// with a few English terms (「這個 API 的 latency 太高」) counts as Chinese
+    /// and English with a Chinese name (「Let's meet at 路易莎」) as English.
+    pub fn for_text(text: &str) -> Self {
+        let han = text.chars().filter(|c| zh_post::is_cjk(*c)).count();
+        let words = text
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|w| !w.is_empty())
+            .count();
+        if han > 0 && han >= words {
+            Self::English
+        } else if words > 0 {
+            Self::Chinese
+        } else {
+            Self::English
+        }
+    }
+
+    fn block(self) -> &'static str {
+        match self {
+            Self::English => "\n<target_language>英文</target_language>\n",
+            Self::Chinese => "\n<target_language>台灣正體中文</target_language>\n",
+        }
+    }
+}
+
+/// For the translate style, tell the LLM which way to translate this text
+/// (see [`TranslateTarget::for_text`]), on this (per-call) copy of the
+/// settings. Other styles are left alone.
+pub fn add_translate_target(settings: &mut crate::settings::AppSettings, text: &str) {
+    if settings.post_process_selected_prompt_id.as_deref() != Some(prompts::TRANSLATE_ID) {
+        return;
+    }
+    append_to_selected_prompt(settings, TranslateTarget::for_text(text).block());
 }
 
 /// Name fragments of models that cannot clean up text over a plain chat
@@ -127,6 +274,9 @@ pub(crate) struct SessionStyle {
     /// Whether Shift+F2 may still change `prompt`: an F2 session that is
     /// still recording.
     open: bool,
+    /// Bundle id of the app in front when the session started (where the
+    /// text gets pasted), for [`app_style`].
+    app: Option<String>,
 }
 
 impl SessionStyle {
@@ -134,12 +284,14 @@ impl SessionStyle {
         Self {
             prompt: None,
             open: false,
+            app: None,
         }
     }
 
-    fn begin(&mut self, prompt: Option<String>, command: bool) {
+    fn begin(&mut self, prompt: Option<String>, command: bool, app: Option<String>) {
         self.prompt = prompt;
         self.open = command;
+        self.app = app;
     }
 
     /// An F1 session upgraded to a command session while recording.
@@ -162,8 +314,14 @@ impl SessionStyle {
     }
 
     /// The recording ended: the style is fixed for the rest of the session.
-    fn close(&mut self) {
-        self.open = false;
+    /// For an F2 session, returns the app it pastes into and its style, for
+    /// that app to remember.
+    fn close(&mut self) -> Option<(String, String)> {
+        let was_command = std::mem::replace(&mut self.open, false);
+        if !was_command {
+            return None;
+        }
+        Some((self.app.clone()?, self.prompt.clone()?))
     }
 }
 
@@ -192,7 +350,10 @@ pub(crate) fn with_recording_command_session<R>(
 /// The recording of the current session ended (its key released in
 /// hold-to-talk, or pressed again): its AI style no longer changes.
 pub fn end_recording() {
-    session().close();
+    let used = session().close();
+    if let (Some((app_id, style_id)), Some(app)) = (used, APP.get()) {
+        app_style::remember_for_app(app, &app_id, &style_id);
+    }
 }
 
 /// Start of a recording session: tell the overlay which mode and AI style it
@@ -202,8 +363,12 @@ pub fn end_recording() {
 pub fn begin_session(app: &AppHandle, command: bool) {
     COMMAND_UPGRADE.store(false, std::sync::atomic::Ordering::SeqCst);
     shared::sync(app);
+    let front_app = app_style::front_app_id();
+    if command {
+        app_style::use_for_app(app, front_app.as_deref());
+    }
     let style = style::current(app);
-    session().begin(style.as_ref().map(|s| s.id.clone()), command);
+    session().begin(style.as_ref().map(|s| s.id.clone()), command, front_app);
     use tauri::Emitter;
     let _ = app.emit("atype-style", style);
     let _ = app.emit("atype-command-mode", command);
@@ -430,18 +595,18 @@ mod tests {
     #[test]
     fn a_style_changed_while_f2_records_is_used_for_the_rewrite() {
         let mut session = SessionStyle::new();
-        session.begin(Some(prompts::SMART_ID.into()), true);
+        session.begin(Some(prompts::SMART_ID.into()), true, None);
         assert!(session.step(prompts::EMAIL_ID));
-        session.close();
+        let _ = session.close();
         assert_eq!(
             rewrite_prompt(&session, prompts::SMART_ID),
             prompts::EMAIL_ID
         );
         // Several presses: the last style before the recording ended wins.
-        session.begin(Some(prompts::SMART_ID.into()), true);
+        session.begin(Some(prompts::SMART_ID.into()), true, None);
         assert!(session.step(prompts::EMAIL_ID));
         assert!(session.step("atype_chat_reply"));
-        session.close();
+        let _ = session.close();
         assert_eq!(
             rewrite_prompt(&session, prompts::EMAIL_ID),
             "atype_chat_reply"
@@ -451,8 +616,8 @@ mod tests {
     #[test]
     fn no_change_while_recording_keeps_the_starting_style() {
         let mut session = SessionStyle::new();
-        session.begin(Some(prompts::EMAIL_ID.into()), true);
-        session.close();
+        session.begin(Some(prompts::EMAIL_ID.into()), true, None);
+        let _ = session.close();
         // Even when the settings page changed this Mac's selection meanwhile.
         assert_eq!(
             rewrite_prompt(&session, prompts::SMART_ID),
@@ -463,30 +628,169 @@ mod tests {
     #[test]
     fn a_press_while_processing_is_ignored() {
         let mut session = SessionStyle::new();
-        session.begin(Some(prompts::SMART_ID.into()), true);
-        session.close();
+        session.begin(Some(prompts::SMART_ID.into()), true, None);
+        let _ = session.close();
         assert!(!session.step(prompts::EMAIL_ID));
         assert_eq!(
             rewrite_prompt(&session, prompts::EMAIL_ID),
             prompts::SMART_ID
         );
         // The next session starts from the current selection again.
-        session.begin(Some(prompts::EMAIL_ID.into()), true);
+        session.begin(Some(prompts::EMAIL_ID.into()), true, None);
         assert_eq!(session.prompt(), Some(prompts::EMAIL_ID));
     }
 
     #[test]
     fn an_f1_recording_ignores_presses_until_upgraded_to_f2() {
         let mut session = SessionStyle::new();
-        session.begin(Some(prompts::SMART_ID.into()), false);
+        session.begin(Some(prompts::SMART_ID.into()), false, None);
         assert!(!session.step(prompts::EMAIL_ID));
         assert_eq!(session.prompt(), Some(prompts::SMART_ID));
         session.open_for_command();
         assert!(session.step(prompts::EMAIL_ID));
-        session.close();
+        let _ = session.close();
         assert_eq!(
             rewrite_prompt(&session, prompts::SMART_ID),
             prompts::EMAIL_ID
+        );
+    }
+
+    #[test]
+    fn closing_an_f2_session_reports_its_app_and_style() {
+        let mut session = SessionStyle::new();
+        session.begin(
+            Some(prompts::SMART_ID.into()),
+            true,
+            Some("com.tinyspeck.slackmacgap".into()),
+        );
+        assert!(session.step(prompts::EMAIL_ID));
+        assert_eq!(
+            session.close(),
+            Some((
+                "com.tinyspeck.slackmacgap".to_string(),
+                prompts::EMAIL_ID.to_string()
+            ))
+        );
+        // Closed twice (stop after cancel): reported once.
+        assert_eq!(session.close(), None);
+        // F1 sessions and sessions without a known app remember nothing.
+        session.begin(
+            Some(prompts::SMART_ID.into()),
+            false,
+            Some("com.apple.mail".into()),
+        );
+        assert_eq!(session.close(), None);
+        session.begin(Some(prompts::SMART_ID.into()), true, None);
+        assert_eq!(session.close(), None);
+    }
+
+    #[test]
+    fn short_skip_only_for_cleanup_styles() {
+        use prompts::{CLEANUP_ID, EMAIL_ID, SMART_ID, TRANSLATE_ID};
+        // Plain cleanup: a short sentence skips the LLM.
+        assert!(short_enough_to_skip(Some(CLEANUP_ID), "好的，收到。", 6));
+        assert!(short_enough_to_skip(Some(SMART_ID), "我五分鐘後到", 6));
+        assert!(short_enough_to_skip(Some(SMART_ID), "OK", 6));
+        // Too long, empty, or turned off.
+        assert!(!short_enough_to_skip(
+            Some(CLEANUP_ID),
+            "我們明天下午三點開會",
+            6
+        ));
+        assert!(!short_enough_to_skip(Some(CLEANUP_ID), "。", 6));
+        assert!(!short_enough_to_skip(Some(CLEANUP_ID), "好的", 0));
+        // Styles that transform the text always get the LLM.
+        for style in [
+            TRANSLATE_ID,
+            EMAIL_ID,
+            "atype_chat_reply",
+            "atype_formal",
+            "atype_bullets",
+            "atype_meeting",
+            "atype_todo",
+            "atype_notice",
+            "prompt_1",
+        ] {
+            assert!(!short_enough_to_skip(Some(style), "謝謝你", 6), "{style}");
+        }
+        assert!(!short_enough_to_skip(None, "謝謝你", 6));
+        // 萬用口令 with a format word is a command, not a cleanup.
+        for text in ["翻英文謝謝", "寫成信", "條列重點", "Email 他"] {
+            assert!(!short_enough_to_skip(Some(SMART_ID), text, 6), "{text}");
+        }
+    }
+
+    #[test]
+    fn skip_never_applies_to_the_main_hotkey() {
+        let mut settings = crate::settings::get_default_settings();
+        settings.post_process_selected_prompt_id = Some(prompts::CLEANUP_ID.into());
+        let cfg = config::AtypeConfig::default();
+        assert!(skip_llm_for_short(&settings, &cfg, true, "好的"));
+        assert!(!skip_llm_for_short(&settings, &cfg, false, "好的"));
+    }
+
+    #[test]
+    fn translate_direction_follows_the_language_spoken() {
+        use TranslateTarget::*;
+        assert_eq!(TranslateTarget::for_text("我們明天下午開會"), English);
+        assert_eq!(TranslateTarget::for_text("我今天push了code"), English);
+        assert_eq!(
+            TranslateTarget::for_text("這個 API 的 latency 太高"),
+            English
+        );
+        assert_eq!(
+            TranslateTarget::for_text("Please send the report to Amy by Friday"),
+            Chinese
+        );
+        assert_eq!(TranslateTarget::for_text("Let's meet at 路易莎"), Chinese);
+        assert_eq!(TranslateTarget::for_text("12345"), English);
+    }
+
+    #[test]
+    fn translate_target_is_added_only_to_the_translate_style() {
+        let mut settings = crate::settings::get_default_settings();
+        prompts::add_missing(&mut settings.post_process_prompts);
+        let body = |s: &crate::settings::AppSettings, id: &str| {
+            s.post_process_prompts
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap()
+                .prompt
+                .clone()
+        };
+        settings.post_process_selected_prompt_id = Some(prompts::TRANSLATE_ID.into());
+        add_translate_target(&mut settings, "Thanks for the update");
+        assert!(body(&settings, prompts::TRANSLATE_ID)
+            .ends_with("<target_language>台灣正體中文</target_language>\n"));
+
+        let mut settings = crate::settings::get_default_settings();
+        prompts::add_missing(&mut settings.post_process_prompts);
+        settings.post_process_selected_prompt_id = Some(prompts::TRANSLATE_ID.into());
+        add_translate_target(&mut settings, "謝謝你的更新");
+        assert!(body(&settings, prompts::TRANSLATE_ID)
+            .ends_with("<target_language>英文</target_language>\n"));
+
+        settings.post_process_selected_prompt_id = Some(prompts::EMAIL_ID.into());
+        let before = body(&settings, prompts::EMAIL_ID);
+        add_translate_target(&mut settings, "謝謝你的更新");
+        assert_eq!(body(&settings, prompts::EMAIL_ID), before);
+    }
+
+    #[test]
+    fn local_text_runs_the_dictionary_then_the_fillers() {
+        let mut cfg = config::AtypeConfig {
+            dictionary: vec![dictionary::DictEntry {
+                term: "iCloud".into(),
+                aliases: vec!["iclo".into()],
+            }],
+            ..config::AtypeConfig::default()
+        };
+        assert_eq!(local_text("嗯，存在iclo上", &cfg, "auto"), "存在iCloud上");
+        assert_eq!(local_text("嗯、iclo", &cfg, "ja"), "嗯、iCloud");
+        cfg.filler_removal = false;
+        assert_eq!(
+            local_text("嗯，存在iclo上", &cfg, "auto"),
+            "嗯，存在iCloud上"
         );
     }
 

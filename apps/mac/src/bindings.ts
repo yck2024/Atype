@@ -1004,11 +1004,47 @@ async setLivePreview(enabled: boolean) : Promise<Result<boolean, string>> {
 }
 },
 /**
- * Run the dictionary and the deterministic Chinese layer on `text` (the
- * "試試看" box), the same local steps a dictation gets without the LLM.
+ * Run the dictionary, the filler rules and the deterministic Chinese layer
+ * on `text` (the "試試看" box), the same local steps a dictation gets
+ * without the LLM.
  */
 async atypePolish(text: string) : Promise<string> {
     return await TAURI_INVOKE("atype_polish", { text });
+},
+/**
+ * Write the dictionary to `path` as CSV (see `dictionary::to_csv`).
+ * Returns the number of terms written.
+ */
+async exportDictionaryCsv(path: string) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("export_dictionary_csv", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Merge the CSV file at `path` into the dictionary: new terms are added,
+ * known terms get the aliases they lack; nothing is removed.
+ */
+async importDictionaryCsv(path: string) : Promise<Result<DictImportView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_dictionary_csv", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The history page's 「標記聽錯」: `heard` was a mishearing of `term`.
+ */
+async addMisheardTerm(term: string, heard: string) : Promise<Result<AtypeConfigView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("add_misheard_term", { term, heard }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -1099,6 +1135,18 @@ vad_backend?: VadBackend;
  * `overlay_position` (position `none` → style `None`).
  */
 overlay_style?: OverlayStyle }
+/**
+ * One app's remembered style.
+ */
+export type AppStyle = { 
+/**
+ * Bundle id, e.g. `com.tinyspeck.slackmacgap`.
+ */
+app: string; 
+/**
+ * Prompt id of the style last used there.
+ */
+style: string }
 export type AtypeConfig = { 
 /**
  * Run the deterministic Chinese layer (OpenCC s2twp gate, full-width
@@ -1166,11 +1214,35 @@ style_rotation: string[];
  * `atype::live_preview`). Mac only. Edited with `set_live_preview`, not
  * `set_atype_config`.
  */
-live_preview: boolean }
+live_preview: boolean; 
+/**
+ * Remove spoken fillers (嗯、呃), filler-only clauses (那個，) and
+ * stutters (我我我) from Chinese transcriptions, locally, before the LLM
+ * (see `zh_post::strip_fillers`).
+ */
+filler_removal: boolean; 
+/**
+ * An F2 sentence with at most this many letters (Chinese characters and
+ * digits included) pastes the local result without waiting for the LLM,
+ * when the style only cleans up. 0 = always use the LLM.
+ */
+short_skip_chars: number; 
+/**
+ * Each app remembers its last AI style (see `atype::app_style`).
+ */
+app_style_memory: boolean; 
+/**
+ * The remembered styles, most recent first. Managed by the app.
+ */
+app_styles: AppStyle[] }
 /**
  * [`AtypeConfig`] plus the folder the second brain actually writes to.
  */
-export type AtypeConfigView = { zh_post_enabled: boolean; llm_timeout_ms: number; llm_on_main_hotkey: boolean; brain_enabled: boolean; brain_dir: string | null; defaults_version: number; dictionary: DictEntry[]; profile: string; command_timeout_ms: number; 
+export type AtypeConfigView = { zh_post_enabled: boolean; llm_timeout_ms: number; llm_on_main_hotkey: boolean; brain_enabled: boolean; brain_dir: string | null; defaults_version: number; dictionary: DictEntry[]; profile: string; command_timeout_ms: number; filler_removal: boolean; short_skip_chars: number; app_style_memory: boolean; 
+/**
+ * Number of apps with a remembered style.
+ */
+app_styles_count: number; 
 /**
  * `brain_dir` after defaults and `~/` expansion (empty if unknown).
  */
@@ -1203,6 +1275,10 @@ term: string;
  * Known wrong spellings, e.g. `iclo`, `城市馬`.
  */
 aliases: string[] }
+/**
+ * What an import added, and the settings after it.
+ */
+export type DictImportView = { added: MergeCount; config: AtypeConfigView }
 export type EngineType = 
 /**
  * Any GGML/GGUF model loaded through transcribe-cpp (Whisper, Parakeet,
@@ -1229,6 +1305,10 @@ key_down: number; key_up: number; flags_changed: number; mouse: number; duration
 export type KeyboardImplementation = "tauri" | "handy_keys"
 export type LLMPrompt = { id: string; name: string; prompt: string }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
+/**
+ * What a merge added.
+ */
+export type MergeCount = { terms: number; aliases: number }
 export type ModelInfo = { id: string; name: string; description: string; filename: string; source: ModelSource; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; is_directory: boolean; engine_type: EngineType; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean; supports_streaming: boolean; supports_language_detection: boolean }
 export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null }
 /**
@@ -1342,7 +1422,7 @@ kind?: StreamWorkKind | null }
 /**
  * Live transcription snapshot emitted to the overlay during a streaming run.
  * `committed` is the append-only, flicker-free prefix; `tentative` is the
- * volatile suffix the model may still rewrite.
+ * volatile suffix (including any leading separator) the model may still rewrite.
  */
 export type StreamTextEvent = { committed: string; tentative: string }
 /**

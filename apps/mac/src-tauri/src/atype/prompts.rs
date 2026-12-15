@@ -16,6 +16,13 @@ use crate::settings::LLMPrompt;
 pub const CLEANUP_ID: &str = "default_improve_transcriptions";
 pub const SMART_ID: &str = "atype_smart";
 pub const EMAIL_ID: &str = "atype_email";
+/// The translate style. The id predates auto-direction (it used to be
+/// 「翻成英文」) and stays, because rotations and iPhone settings refer to it.
+pub const TRANSLATE_ID: &str = "atype_english";
+
+/// Names presets shipped with before, by id. An unedited preset whose name is
+/// one of these gets the current name when its text is refreshed.
+const PREVIOUS_NAMES: &[(&str, &str)] = &[(TRANSLATE_ID, "翻成英文")];
 
 const HEAD: &str = "<transcript>\n${output}\n</transcript>\n\n";
 
@@ -124,12 +131,17 @@ const NOTICE: &str = "任務：把內容寫成一則公告或通知（給同事�
 如有問題請洽【待補：聯絡人】。
 ";
 
-const TO_ENGLISH: &str = "任務：把內容翻成自然、道地的英文（先在心裡整理口語，再翻）。
-要求：
-- 依內容選語氣：工作訊息用 professional but friendly，信件用正式書信英文。
-- 人名、產品名照原文；台灣地名用通行英文拼法。
-翻英文時，中文的店名、人名、地名改用通行的英文名稱（路易莎 → Louisa Coffee、星巴克 → Starbucks），沒有通行名稱就用拼音。
-- 只輸出英文成品。
+/// The direction comes from a `<target_language>` block the Mac appends per
+/// call (`atype::add_translate_target`); without one (iPhone) the model
+/// judges it from the same rule.
+const TRANSLATE: &str = "任務：翻譯（先在心裡整理口語，再翻）。
+方向：照提示最後的 <target_language> 翻成那個語言。沒有 <target_language> 時自己判斷：內容以中文為主就翻成英文，以英文為主就翻成台灣正體中文。
+翻成英文時：
+- 自然、道地；依內容選語氣：工作訊息用 professional but friendly，信件用正式書信英文。
+- 人名、產品名照原文；中文的店名、人名、地名改用通行的英文名稱（路易莎 → Louisa Coffee、星巴克 → Starbucks），沒有通行名稱就用拼音。
+翻成中文時：
+- 自然的台灣用語與正體字，不要翻譯腔；英文的品牌、產品名、代號、人名保留原文。
+- 只輸出譯文本身，不要附原文。
 ";
 
 const SMART: &str = "任務：依使用者開頭的口令決定輸出格式，口令本身不要出現在輸出裡。
@@ -175,7 +187,7 @@ pub fn presets() -> Vec<LLMPrompt> {
         prompt("atype_meeting", "會議記錄", compose(MEETING)),
         prompt("atype_todo", "待辦清單", compose(TODO)),
         prompt("atype_notice", "公告／通知", compose(NOTICE)),
-        prompt("atype_english", "翻成英文", compose(TO_ENGLISH)),
+        prompt(TRANSLATE_ID, "翻譯（中↔英）", compose(TRANSLATE)),
     ]
 }
 
@@ -188,6 +200,7 @@ pub fn previous() -> std::collections::HashMap<String, Vec<String>> {
 }
 
 /// Bring unedited presets up to the current text. Edited ones are left alone.
+/// A refreshed preset still under an old shipped name gets the current name.
 pub fn refresh_unedited(prompts: &mut [LLMPrompt]) {
     let old = previous();
     for p in presets() {
@@ -197,6 +210,12 @@ pub fn refresh_unedited(prompts: &mut [LLMPrompt]) {
         if let Some(stored) = prompts.iter_mut().find(|q| q.id == p.id) {
             if stored.prompt != p.prompt && versions.contains(&stored.prompt) {
                 stored.prompt = p.prompt;
+                let old_name = PREVIOUS_NAMES
+                    .iter()
+                    .any(|(id, name)| *id == p.id && stored.name == *name);
+                if old_name {
+                    stored.name = p.name;
+                }
             }
         }
     }
@@ -250,6 +269,30 @@ mod tests {
         refresh_unedited(&mut stored);
         assert_eq!(stored[0].prompt, presets()[0].prompt);
         assert!(stored[1].prompt.ends_with("my edit"));
+    }
+
+    #[test]
+    fn the_old_translate_preset_becomes_auto_direction() {
+        let old = previous();
+        let mut stored = presets();
+        let t = stored.iter_mut().find(|p| p.id == TRANSLATE_ID).unwrap();
+        t.name = "翻成英文".into();
+        t.prompt = old[TRANSLATE_ID].last().unwrap().clone();
+        refresh_unedited(&mut stored);
+        let t = stored.iter().find(|p| p.id == TRANSLATE_ID).unwrap();
+        assert_eq!(t.name, "翻譯（中↔英）");
+        assert!(t.prompt.contains("<target_language>"));
+
+        // A renamed or edited one keeps the user's name and text.
+        let mut stored = presets();
+        let t = stored.iter_mut().find(|p| p.id == TRANSLATE_ID).unwrap();
+        t.name = "英文".into();
+        t.prompt = old[TRANSLATE_ID].last().unwrap().clone();
+        refresh_unedited(&mut stored);
+        assert_eq!(
+            stored.iter().find(|p| p.id == TRANSLATE_ID).unwrap().name,
+            "英文"
+        );
     }
 
     /// The iPhone app ships the same presets as JSON
