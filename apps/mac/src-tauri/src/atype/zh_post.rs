@@ -209,8 +209,12 @@ fn collapse_spaces(text: &str) -> String {
     out.trim().to_string()
 }
 
-/// The whole deterministic layer, in order.
+/// The whole deterministic layer, in order. Japanese (any kana) is not Chinese:
+/// it keeps its kanji and gets Japanese punctuation instead, see [`super::japanese`].
 pub fn polish(text: &str) -> String {
+    if super::japanese::is_japanese(text) {
+        return super::japanese::polish(text);
+    }
     let t = to_traditional(text);
     let t = fullwidth_punct(&t);
     let t = pangu_spacing(&t);
@@ -277,6 +281,29 @@ mod tests {
     fn spaces_around_fullwidth_punctuation_are_removed() {
         assert_eq!(polish("好的 ， 我知道了 。"), "好的，我知道了。");
         assert_eq!(polish("iPhone很好 ,  真的"), "iPhone 很好，真的");
+    }
+
+    #[test]
+    fn japanese_keeps_its_kanji() {
+        // Regression: 本当 was rewritten to 本當 and 会議 to 會議 by s2twp.
+        assert_eq!(polish("本当"), "本當", "kanji only is still Chinese");
+        assert_eq!(polish("本当に会議があるの？"), "本当に会議があるの？");
+        assert_eq!(
+            polish("本当に会議があるの？時間は3:30です"),
+            "本当に会議があるの？時間は3:30です"
+        );
+        assert_eq!(
+            polish("この体験は実際に説明できる"),
+            "この体験は実際に説明できる"
+        );
+        // Old forms that still arrive from the ASR or the LLM become Japanese.
+        assert_eq!(polish("本當に會議で說明した"), "本当に会議で説明した");
+    }
+
+    #[test]
+    fn chinese_without_kana_still_goes_through_the_chinese_layer() {
+        // No kana, so the Chinese path (and its spacing) is unchanged.
+        assert_eq!(polish("这个会议很重要"), "這個會議很重要");
     }
 
     #[test]
