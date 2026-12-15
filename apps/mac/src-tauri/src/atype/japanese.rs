@@ -2,16 +2,16 @@
 //!
 //! [`super::zh_post::polish`] forces Simplified → Traditional, Chinese
 //! punctuation and pangu spacing. Run on Japanese that turns 本当 into 本當 and
-//! 会議 into 會議. So a text that contains kana takes the path here instead:
+//! 会議 into 會議. So Japanese takes the path here instead:
 //!
 //! 1. Traditional-only kanji go back to the Japanese form ([`TRADITIONAL_TO_JAPANESE`]).
 //! 2. Japanese punctuation (、。？！), no Chinese comma.
-//! 3. No space between Japanese and Latin/digits.
 //!
 //! The ASR does not say which language it heard (transcribe-rs drops
-//! SenseVoice's language tag), so the text decides: any kana means Japanese.
-//! A phrase made only of kanji cannot be told apart from Chinese and stays on
-//! the Chinese path.
+//! SenseVoice's language tag), so the text decides: hiragana means Japanese.
+//! Katakana alone does not (a Chinese sentence with ラーメン stays Chinese), and
+//! a phrase made only of kanji cannot be told apart from Chinese, so it stays on
+//! the Chinese path unless the language setting is Japanese.
 
 use super::zh_post::is_cjk;
 
@@ -110,17 +110,15 @@ const TRADITIONAL_TO_JAPANESE: &[(char, char)] = &[
 /// Appended to the LLM prompt for Japanese input (see `add_japanese_guard`).
 pub const PROMPT_GUARD: &str = "\n<japanese_input>\n<transcript> 是日文。以上要求「台灣正體中文」「不得出現簡體字」「中英之間加空格」「中文全形標點」的規則，不適用於日文：\n- 輸出維持日文（除非任務明確要求翻譯成別的語言），不要翻成中文。\n- 漢字一律用日本語的寫法（新字体），例如「本当」「会議」「説明」「体」「気」，絕對不要換成繁體中文字形（不可寫成「本當」「會議」）。\n- 標點用「、」「。」「？」「！」；日文與英文、數字之間不加空格。\n</japanese_input>\n";
 
-fn is_kana(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x3041..=0x3096 | 0x309D..=0x309F | 0x30A1..=0x30FA | 0x30FD..=0x30FF | 0xFF66..=0xFF9D
-    )
+fn is_hiragana(c: char) -> bool {
+    matches!(c as u32, 0x3041..=0x3096 | 0x309D..=0x309F)
 }
 
-/// True when `text` contains hiragana or katakana. Chinese does not use kana,
-/// so this is the signal that an utterance was spoken in Japanese.
-pub fn is_japanese(text: &str) -> bool {
-    text.chars().any(is_kana)
+/// True when the language setting is Japanese, or `text` contains hiragana.
+/// Chinese does not use hiragana, but it borrows katakana loanwords, so
+/// katakana alone is not a signal.
+pub fn is_japanese(text: &str, selected_language: &str) -> bool {
+    selected_language == "ja" || text.chars().any(is_hiragana)
 }
 
 /// Traditional-only kanji → the form Japanese writes (當 → 当).
@@ -148,6 +146,13 @@ fn japanese_punct(text: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        if c == '.' && chars.get(i + 1) == Some(&'.') {
+            while chars.get(i) == Some(&'.') {
+                out.push('.');
+                i += 1;
+            }
+            continue;
+        }
         let prev = out.chars().rev().find(|p| !p.is_whitespace());
         let next = chars[i + 1..].iter().copied().find(|n| !n.is_whitespace());
         let prev_alnum = prev.is_some_and(|p| p.is_ascii_alphanumeric());
@@ -202,14 +207,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kana_means_japanese_and_kanji_alone_does_not() {
-        assert!(is_japanese("本当に会議があるの"));
-        assert!(is_japanese("カレーが好き"));
-        assert!(is_japanese("ｶﾚｰ"));
-        assert!(!is_japanese("本當"));
-        assert!(!is_japanese("我們明天開會"));
-        assert!(!is_japanese("今天 meeting 改到3:30"));
-        assert!(!is_japanese(""));
+    fn hiragana_or_the_ja_setting_means_japanese() {
+        assert!(is_japanese("本当に会議があるの", "auto"));
+        assert!(is_japanese("本当", "ja"));
+        assert!(!is_japanese("本当", "auto"));
+        assert!(!is_japanese("本當", "zh"));
+        assert!(!is_japanese("カレー", "auto"));
+        assert!(!is_japanese("我喜欢吃ラーメン", "auto"));
+        assert!(!is_japanese("我們明天開會", "auto"));
+        assert!(!is_japanese("今天 meeting 改到3:30", "auto"));
+        assert!(!is_japanese("", "auto"));
     }
 
     #[test]
@@ -232,7 +239,7 @@ mod tests {
         assert_eq!(froms.len(), len, "duplicate source kanji in the table");
         for (from, to) in TRADITIONAL_TO_JAPANESE {
             assert_ne!(from, to, "identity entry {from}");
-            assert!(!is_kana(*from) && !is_kana(*to));
+            assert!(!is_hiragana(*from) && !is_hiragana(*to));
         }
     }
 
@@ -247,6 +254,12 @@ mod tests {
             "時間は3:30です、よろしく"
         );
         assert_eq!(polish("これは 本當 ですか !"), "これは 本当 ですか！");
+    }
+
+    #[test]
+    fn a_run_of_dots_is_left_alone() {
+        assert_eq!(polish("えーと...そうですね."), "えーと...そうですね。");
+        assert_eq!(polish("えーと..."), "えーと...");
     }
 
     #[test]
