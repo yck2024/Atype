@@ -227,28 +227,19 @@ pub fn polish(text: &str) -> String {
 // Text without Chinese, or with Japanese kana, is returned unchanged.
 
 /// Sounds that are never words: removed wherever they stand.
-const HESITATIONS: &[char] = &['嗯', '呃', '额'];
+const HESITATIONS: &[char] = &['嗯', '呃'];
 
-/// Words that are fillers only when they make up a whole clause on their own
-/// (「那個，明天開會」, 「啊，對」). Inside a clause they are real words
-/// (那個人, 好啊) and stay.
-/// Longer words first, so 就是說 is not read as 就是 + 說. Simplified forms
+/// Sounds that are fillers whenever they make up a whole clause on their own
+/// (「啊，對」). Inside a clause they are real words (好啊). Simplified forms
 /// too: this runs on the raw transcription, before OpenCC.
-const CLAUSE_FILLERS: &[&str] = &[
-    "就是說",
-    "就是说",
-    "那個",
-    "那个",
-    "就是",
-    "這個",
-    "这个",
-    "啊",
-    "欸",
-    "誒",
-    "诶",
-    "哦",
-    "喔",
-];
+const SOUND_FILLERS: &[&str] = &["啊", "欸", "誒", "诶", "哦", "喔"];
+
+/// Words that are fillers only as a whole clause with more text after it in
+/// the same sentence (「那個，明天開會」). As the last clause they can be the
+/// answer itself (「你要哪個？這個。」, 「是嗎？就是。」), and inside a clause
+/// they are real words (那個人). Longer words first, so 就是說 is not read as
+/// 就是 + 說.
+const LEAD_FILLERS: &[&str] = &["就是說", "就是说", "那個", "那个", "就是", "這個", "这个"];
 
 /// Words a speaker stumbles on: two in a row is already a stutter
 /// (我我覺得, 我們我們明天). Other words need [`STUTTER_REPEATS`] repeats,
@@ -403,11 +394,15 @@ fn collapse_zh_stutters(text: &str) -> String {
     out
 }
 
-/// Whether `clause` (hesitation sounds already removed) is only filler words:
-/// 「那個」, 「啊啊」, 「那個那個」.
-fn is_filler_clause(clause: &str) -> bool {
+/// Whether `clause` (hesitation sounds already removed) is only filler words
+/// that may go: 「啊啊」, and 「那個那個」 when `more_follows`.
+fn is_filler_clause(clause: &str, more_follows: bool) -> bool {
     let mut rest = clause.trim();
-    while let Some(f) = CLAUSE_FILLERS.iter().find(|f| rest.starts_with(**f)) {
+    while let Some(f) = SOUND_FILLERS
+        .iter()
+        .chain(LEAD_FILLERS.iter().filter(|_| more_follows))
+        .find(|f| rest.starts_with(**f))
+    {
         rest = rest[f.len()..].trim_start();
     }
     rest.is_empty()
@@ -418,12 +413,35 @@ fn is_filler_clause(clause: &str) -> bool {
 /// sentence end moves onto the clause before it (「我想說，嗯。」 →
 /// 「我想說。」). Clauses that were empty to begin with (「……」) stay.
 fn drop_filler_clauses(text: &str) -> String {
-    fn flush(clause: &mut String, sep: Option<char>, out: &mut String) {
-        let cleaned: String = clause
-            .chars()
-            .filter(|c| !HESITATIONS.contains(c))
-            .collect();
-        if !clause.trim().is_empty() && is_filler_clause(&cleaned) {
+    let mut clauses: Vec<(String, Option<char>)> = Vec::new();
+    let mut clause = String::new();
+    for c in text.chars() {
+        if is_clause_break(c) {
+            clauses.push((std::mem::take(&mut clause), Some(c)));
+        } else {
+            clause.push(c);
+        }
+    }
+    clauses.push((clause, None));
+
+    let cleaned: Vec<String> = clauses
+        .iter()
+        .map(|(c, _)| c.chars().filter(|c| !HESITATIONS.contains(c)).collect())
+        .collect();
+    let more_follows = |i: usize| {
+        let mut k = i;
+        while matches!(clauses[k].1, Some(s) if !ends_sentence(s)) {
+            k += 1;
+            if !cleaned[k].trim().is_empty() {
+                return true;
+            }
+        }
+        false
+    };
+
+    let mut out = String::with_capacity(text.len());
+    for (i, (raw, sep)) in clauses.iter().enumerate() {
+        if !raw.trim().is_empty() && is_filler_clause(&cleaned[i], more_follows(i)) {
             if let Some(s) = sep.filter(|s| ends_sentence(*s)) {
                 // Keep the sentence end: replace a trailing comma, or add it
                 // when the text so far does not end a sentence.
@@ -440,24 +458,12 @@ fn drop_filler_clauses(text: &str) -> String {
                 }
             }
         } else {
-            out.push_str(&cleaned);
+            out.push_str(&cleaned[i]);
             if let Some(s) = sep {
-                out.push(s);
+                out.push(*s);
             }
         }
-        clause.clear();
     }
-
-    let mut out = String::with_capacity(text.len());
-    let mut clause = String::new();
-    for c in text.chars() {
-        if is_clause_break(c) {
-            flush(&mut clause, Some(c), &mut out);
-        } else {
-            clause.push(c);
-        }
-    }
-    flush(&mut clause, None, &mut out);
     // A filler dropped at the end may leave a dangling comma; a removed sound
     // may leave two spaces.
     let trimmed = out.trim();
@@ -551,6 +557,25 @@ mod tests {
     }
 
     #[test]
+    fn answers_made_of_filler_words_stay() {
+        for s in [
+            "你要哪個？這個。",
+            "是嗎？就是。",
+            "你要哪個？那個",
+            "那個。",
+        ] {
+            assert_eq!(strip_fillers(s), s);
+        }
+    }
+
+    #[test]
+    fn real_words_with_e_are_not_hesitations() {
+        for s in ["请确认金额是3000", "额度不够", "名额还有额外的"] {
+            assert_eq!(strip_fillers(s), s);
+        }
+    }
+
+    #[test]
     fn filler_words_go_only_when_they_stand_alone() {
         assert_eq!(strip_fillers("那個，明天開會"), "明天開會");
         assert_eq!(
@@ -558,6 +583,8 @@ mod tests {
             "對了，下午要交"
         );
         assert_eq!(strip_fillers("那個那個，報告寫好了"), "報告寫好了");
+        assert_eq!(strip_fillers("那個，我明天會到"), "我明天會到");
+        assert_eq!(strip_fillers("你確定嗎？啊，好。"), "你確定嗎？好。");
         // Inside a clause they are words.
         for s in [
             "那個人很好",
