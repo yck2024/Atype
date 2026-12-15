@@ -186,8 +186,8 @@ pub(crate) fn with_recording_command_session<R>(
     session.open.then(|| f(&mut session))
 }
 
-/// The recording of the current session ended (key released, F2 pressed
-/// again or finish clicked): its AI style no longer changes.
+/// The recording of the current session ended (its key released in
+/// hold-to-talk, or pressed again): its AI style no longer changes.
 pub fn end_recording() {
     session().close();
 }

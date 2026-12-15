@@ -128,6 +128,10 @@ pub fn update_tauri_registration(
     rx.recv().map_err(|err| err.to_string())?
 }
 
+fn main_key(binding: &str) -> Option<Key> {
+    binding.parse::<Hotkey>().ok().and_then(|h| h.key)
+}
+
 /// Whether the F1/F2 key of `binding` is physically down right now.
 #[cfg(target_os = "macos")]
 fn fkey_is_down(binding: &str) -> bool {
@@ -137,7 +141,7 @@ fn fkey_is_down(binding: &str) -> bool {
     }
     // kCGEventSourceStateHIDSystemState; kVK_F1 / kVK_F2.
     const HID_SYSTEM_STATE: i32 = 1;
-    let keycode = match binding.parse::<Hotkey>().ok().and_then(|h| h.key) {
+    let keycode = match main_key(binding) {
         Some(Key::F1) => 0x7A,
         Some(Key::F2) => 0x78,
         _ => return false,
@@ -164,6 +168,9 @@ fn fkey_is_down(_binding: &str) -> bool {
 pub struct HeldFKeys {
     /// `(binding id, hotkey string)` whose release is held back.
     held: Vec<(String, String)>,
+    /// The Shift+F2 style hotkey, until its F key comes up. Other bindings on
+    /// that key are not pressed meanwhile.
+    style: Option<String>,
 }
 
 impl HeldFKeys {
@@ -184,7 +191,11 @@ impl HeldFKeys {
         is_pressed: bool,
         is_down: impl Fn(&str) -> bool,
     ) -> bool {
+        self.style = self.style.take().filter(|style| is_down(style));
         if binding_id == super::style::BINDING_ID {
+            if is_pressed && is_fkey_binding(hotkey) {
+                self.style = Some(hotkey.to_string());
+            }
             return true;
         }
         let before = self.held.len();
@@ -192,7 +203,11 @@ impl HeldFKeys {
         let was_held = self.held.len() != before;
         if is_pressed {
             // The manager matched the still-held key again: same hold.
-            return !was_held;
+            let styled = self
+                .style
+                .as_deref()
+                .is_some_and(|style| main_key(style) == main_key(hotkey));
+            return !was_held && !styled;
         }
         if is_fkey_binding(hotkey) && is_down(hotkey) {
             self.held.push((binding_id.to_string(), hotkey.to_string()));
@@ -206,6 +221,7 @@ impl HeldFKeys {
             .into_iter()
             .partition(|(_, hotkey)| !is_down(hotkey));
         self.held = still;
+        self.style = self.style.take().filter(|style| is_down(style));
         up
     }
 }
@@ -319,6 +335,30 @@ mod tests {
             assert!(!held.forward_with(f2, "f2", true, down));
         }
         assert!(held.released_with(down).is_empty());
+    }
+
+    #[test]
+    fn shift_coming_up_first_after_shift_f2_does_not_press_f2() {
+        let mut held = HeldFKeys::default();
+        let down = |_: &str| true;
+        let up = |_: &str| false;
+        let f2 = "transcribe_with_post_process";
+        let style = crate::atype::style::BINDING_ID;
+        // A tap locks the recording: F2's release is a real one.
+        assert!(held.forward_with(f2, "f2", true, down));
+        assert!(held.forward_with(f2, "f2", false, up));
+        // Shift+F2, then Shift comes up first and F2 repeats without it.
+        assert!(held.forward_with(style, "shift+f2", true, down));
+        assert!(held.forward_with(style, "shift+f2", false, down));
+        assert!(!held.forward_with(f2, "f2", true, down));
+        assert!(held.released_with(down).is_empty());
+        // F2 comes up; the next press is a real one.
+        assert!(held.forward_with(f2, "f2", false, up));
+        assert!(held.forward_with(f2, "f2", true, down));
+        // Also when F2 came up without any event of its own binding.
+        assert!(held.forward_with(style, "shift+f2", true, down));
+        assert!(held.released_with(up).is_empty());
+        assert!(held.forward_with(f2, "f2", true, down));
     }
 
     #[test]
