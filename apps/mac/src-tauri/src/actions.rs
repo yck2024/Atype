@@ -378,7 +378,8 @@ pub(crate) async fn process_transcription_output(
     // that is what gets pasted. A short F2 sentence in a cleanup style skips
     // the LLM.
     let atype_cfg = crate::atype::config::load(app);
-    let mut final_text = crate::atype::local_text(transcription, &atype_cfg);
+    let mut final_text =
+        crate::atype::local_text(transcription, &atype_cfg, &settings.selected_language);
     let llm_timeout_ms = crate::atype::prompt_for_call(&mut settings, &atype_cfg, command);
     crate::atype::add_known_terms(&mut settings, &atype_cfg.dictionary);
     crate::atype::add_profile(&mut settings, &atype_cfg.profile);

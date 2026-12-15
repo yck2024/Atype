@@ -233,7 +233,7 @@ pub fn polish(text: &str) -> String {
 // Runs on the raw transcription only (after the dictionary, before the LLM),
 // so the text is already clean when there is no network, no key, or the LLM
 // runs out of time. Never on LLM output, which may keep a 嗯 on purpose.
-// Text without Chinese, or with Japanese kana, is returned unchanged.
+// Text without Chinese, and Japanese text, is returned unchanged.
 
 /// Sounds that are never words: removed wherever they stand.
 const HESITATIONS: &[char] = &['嗯', '呃'];
@@ -317,16 +317,14 @@ fn is_han(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2A6DF)
 }
 
-fn is_kana(c: char) -> bool {
-    matches!(c as u32, 0x3040..=0x30FF)
-}
-
 /// Remove hesitation sounds (嗯、呃), clauses that are only a filler (那個，
 /// 啊，) and stutters (我我我覺得 → 我覺得). Chinese only: text without Han
-/// characters, or with kana, is returned as it is. Never returns empty text
-/// for non-empty input: a reply that is only 「嗯」 stays 「嗯」.
-pub fn strip_fillers(text: &str) -> String {
-    if !text.chars().any(is_han) || text.chars().any(is_kana) {
+/// characters, and Japanese (hiragana, or the language setting
+/// `selected_language` is `ja`, see [`super::japanese::is_japanese`]), are
+/// returned as they are. Never returns empty text for non-empty input: a
+/// reply that is only 「嗯」 stays 「嗯」.
+pub fn strip_fillers_for(text: &str, selected_language: &str) -> String {
+    if !text.chars().any(is_han) || super::japanese::is_japanese(text, selected_language) {
         return text.to_string();
     }
     let out = drop_filler_clauses(&collapse_zh_stutters(text));
@@ -335,6 +333,11 @@ pub fn strip_fillers(text: &str) -> String {
     } else {
         out
     }
+}
+
+/// [`strip_fillers_for`] with no language setting (the text decides).
+pub fn strip_fillers(text: &str) -> String {
+    strip_fillers_for(text, "auto")
 }
 
 /// How many repeats of `unit` make a stutter, or `None` if it never is one.
@@ -673,6 +676,19 @@ mod tests {
         ] {
             assert_eq!(strip_fillers(s), s);
         }
+    }
+
+    #[test]
+    fn japanese_follows_the_japanese_layer_and_katakana_alone_does_not() {
+        // A katakana loanword in Chinese is still Chinese: fillers go.
+        assert_eq!(strip_fillers("嗯，我喜欢吃ラーメン"), "我喜欢吃ラーメン");
+        // Hiragana, or the language set to Japanese, leaves the text alone.
+        assert_eq!(
+            strip_fillers("嗯、本当に会議があるの"),
+            "嗯、本当に会議があるの"
+        );
+        assert_eq!(strip_fillers_for("我我我會議", "ja"), "我我我會議");
+        assert_eq!(strip_fillers_for("我我我覺得", "zh"), "我覺得");
     }
 
     #[test]

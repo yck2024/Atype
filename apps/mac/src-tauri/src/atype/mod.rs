@@ -50,12 +50,18 @@ pub fn live_preview_enabled(app: &AppHandle) -> bool {
 }
 
 /// The local steps every transcription gets before the LLM: the personal
-/// dictionary, then (when on) spoken fillers and stutters. Without network,
-/// key or time for the LLM, this is what gets pasted (after the Chinese layer).
-pub fn local_text(transcription: &str, cfg: &config::AtypeConfig) -> String {
+/// dictionary, then (when on) spoken fillers and stutters, skipped for
+/// Japanese like the Chinese layer (`selected_language` is the language
+/// setting). Without network, key or time for the LLM, this is what gets
+/// pasted (after the Chinese layer).
+pub fn local_text(
+    transcription: &str,
+    cfg: &config::AtypeConfig,
+    selected_language: &str,
+) -> String {
     let text = dictionary::apply(transcription, &cfg.dictionary);
     if cfg.filler_removal {
-        zh_post::strip_fillers(&text)
+        zh_post::strip_fillers_for(&text, selected_language)
     } else {
         text
     }
@@ -779,9 +785,13 @@ mod tests {
             }],
             ..config::AtypeConfig::default()
         };
-        assert_eq!(local_text("嗯，存在iclo上", &cfg), "存在iCloud上");
+        assert_eq!(local_text("嗯，存在iclo上", &cfg, "auto"), "存在iCloud上");
+        assert_eq!(local_text("嗯、iclo", &cfg, "ja"), "嗯、iCloud");
         cfg.filler_removal = false;
-        assert_eq!(local_text("嗯，存在iclo上", &cfg), "嗯，存在iCloud上");
+        assert_eq!(
+            local_text("嗯，存在iclo上", &cfg, "auto"),
+            "嗯，存在iCloud上"
+        );
     }
 
     #[test]

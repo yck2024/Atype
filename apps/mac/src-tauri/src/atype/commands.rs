@@ -283,7 +283,10 @@ pub fn atype_polish(app: AppHandle, text: String) -> String {
 }
 
 fn local_polish(text: &str, cfg: &AtypeConfig, selected_language: &str) -> String {
-    super::zh_post::polish_for(&super::local_text(text, cfg), selected_language)
+    super::zh_post::polish_for(
+        &super::local_text(text, cfg, selected_language),
+        selected_language,
+    )
 }
 
 fn count_chars(text: &str) -> u64 {
@@ -528,6 +531,9 @@ mod tests {
             }],
             ..AtypeConfig::default()
         };
-        assert_eq!(local_polish("嗯，存在iclo上", &cfg, "auto"), "存在 iCloud 上");
+        assert_eq!(
+            local_polish("嗯，存在iclo上", &cfg, "auto"),
+            "存在 iCloud 上"
+        );
     }
 }
