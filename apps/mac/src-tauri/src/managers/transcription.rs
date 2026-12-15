@@ -945,10 +945,36 @@ impl TranscriptionManager {
         thread::spawn(move || {
             let _loading = loading;
             let settings = get_settings(&self_clone.app_handle);
-            if let Err(e) = self_clone.load_model(&settings.selected_model) {
+            let model_id = settings.selected_model;
+            // Atype: retry once, and never let a panicking load end the app.
+            let result = crate::atype::model_gate::load_with_retry(
+                crate::atype::model_gate::LOAD_ATTEMPTS,
+                crate::atype::model_gate::RETRY_DELAY,
+                || self_clone.load_model(&model_id),
+            );
+            if let Err(e) = result {
                 error!("Failed to load model: {}", e);
+                let _ = self_clone.app_handle.emit(
+                    "model-state-changed",
+                    ModelStateEvent {
+                        event_type: "loading_failed".to_string(),
+                        model_id: Some(model_id),
+                        model_name: None,
+                        error: Some(e.to_string()),
+                    },
+                );
             }
         });
+    }
+
+    /// Block until no model load is in progress, at most `timeout`. Returns
+    /// whether a model is loaded afterwards.
+    pub fn wait_for_model_load(&self, timeout: Duration) -> bool {
+        let (slot, _) = self
+            .engine_ready
+            .wait_timeout_while(self.lock_engine(), timeout, |slot| slot.loading)
+            .unwrap_or_else(|e| e.into_inner());
+        slot.model_id.is_some()
     }
 
     pub fn get_current_model(&self) -> Option<String> {

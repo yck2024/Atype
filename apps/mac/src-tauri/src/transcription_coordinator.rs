@@ -556,10 +556,17 @@ impl CoordinatorState {
 
     /// Reconcile the optimistic `Stage::Recording` after the executor reports
     /// whether recording actually began (microphone access can be denied).
-    fn on_start_result(&mut self, binding_id: &str, started: bool) {
+    /// `began_late_at` is set when the start first waited for the speech model
+    /// to load (Atype): the hold is then measured from that moment, so a key
+    /// released while the model loaded reads as a tap and keeps recording.
+    fn on_start_result(&mut self, binding_id: &str, started: bool, began_late_at: Option<Instant>) {
         if !started && matches!(&self.stage, Stage::Recording(id) if id == binding_id) {
             self.stage = Stage::Idle;
             self.hold = None;
+            return;
+        }
+        if let (Some(at), Some(hold)) = (began_late_at, self.hold.as_mut()) {
+            hold.pressed_at = at;
         }
     }
 
@@ -745,7 +752,8 @@ fn run_effect(app: &AppHandle, state: &mut CoordinatorState, effect: Effect) {
             hotkey_string,
         } => {
             let started = start(app, &binding_id, &hotkey_string);
-            state.on_start_result(&binding_id, started);
+            let began_late_at = crate::atype::model_gate::take_waited().then(Instant::now);
+            state.on_start_result(&binding_id, started, began_late_at);
         }
         Effect::Stop {
             binding_id,
@@ -1410,8 +1418,60 @@ mod tests {
         let effect = state.on_input(ptt_input(true), Instant::now());
         assert!(matches!(effect, Some(Effect::Start { .. })));
 
-        state.on_start_result(BINDING, false);
+        state.on_start_result(BINDING, false, None);
         assert_eq!(state.stage, Stage::Idle);
+    }
+
+    /// Atype: the first press found no speech model, so the start waited for
+    /// it to load. A key held through the load and released during it must not
+    /// end the recording the moment it begins: the hold counts from when
+    /// recording began, so that release reads as a tap and recording stays on.
+    #[test]
+    fn hold_or_toggle_release_while_model_loads_keeps_recording() {
+        let mode = ShortcutActivation::HoldOrToggle;
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+
+        assert!(matches!(
+            state.on_input(input(mode, true), t0),
+            Some(Effect::Start { .. })
+        ));
+        // Loading took 2 s; the key came up during it and its release is
+        // processed only once the start returns.
+        let began = t0 + ms(2000);
+        state.on_start_result(BINDING, true, Some(began));
+        assert!(state.on_input(input(mode, false), began + ms(5)).is_none());
+        assert!(
+            state.on_grace_expired().is_none(),
+            "a release queued during the model load must not stop recording"
+        );
+        assert!(state.is_locked());
+        assert_eq!(state.stage, Stage::Recording(BINDING.to_string()));
+
+        // The next press stops it as usual.
+        assert!(state
+            .on_input(input(mode, true), began + ms(3000))
+            .is_some());
+    }
+
+    /// Atype: a key still held after the model loaded keeps push-to-talk: the
+    /// later release stops the recording.
+    #[test]
+    fn hold_or_toggle_hold_after_model_load_stops_on_release() {
+        let mode = ShortcutActivation::HoldOrToggle;
+        let mut state = CoordinatorState::new();
+        let t0 = Instant::now();
+
+        state.on_input(input(mode, true), t0);
+        let began = t0 + ms(2000);
+        state.on_start_result(BINDING, true, Some(began));
+        assert!(state
+            .on_input(input(mode, false), began + ms(900))
+            .is_none());
+        assert!(matches!(
+            state.on_grace_expired(),
+            Some(Effect::Stop { .. })
+        ));
     }
 
     // ---------------------------------------------------------------------

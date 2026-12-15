@@ -665,6 +665,33 @@ pub fn show_style_in_session(app_handle: &AppHandle, style: &crate::atype::style
     }
 }
 
+/// Atype: the speech-model states of a press that found no model loaded
+/// (`model_loading`, `model_ready`), shown in the recording indicator.
+pub fn show_model_state(app_handle: &AppHandle, state: &str) {
+    show_overlay_state(app_handle, state);
+}
+
+/// Atype: show `state` for `ms`, then hide it unless a session showed the
+/// overlay in the meantime (used for `model_failed`).
+pub fn show_briefly(app_handle: &AppHandle, state: &str, ms: u64) {
+    if settings::get_settings(app_handle).overlay_style == OverlayStyle::None {
+        return;
+    }
+    let handle = app_handle.clone();
+    let state = state.to_string();
+    let _ = app_handle.run_on_main_thread(move || {
+        show_overlay_state_on_main(&handle, &state);
+        let shown = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) == shown {
+                hide_recording_overlay(&handle);
+            }
+        });
+    });
+}
+
 /// Shows the transcribing overlay window
 pub fn show_transcribing_overlay(app_handle: &AppHandle) {
     show_overlay_state(app_handle, "transcribing");

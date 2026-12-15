@@ -639,6 +639,8 @@ pub fn run(cli_args: CliArgs) {
         );
         return;
     }
+    // Atype: a panic (fatal on the main thread) is written to handy.log too.
+    atype::log_panics();
     // Avoid ggml-metal residency-set teardown assertions when a native engine
     // outlives the Tauri shutdown sequence (#1902). This must happen before
     // transcribe-cpp initializes its Metal device. Advanced users can restore

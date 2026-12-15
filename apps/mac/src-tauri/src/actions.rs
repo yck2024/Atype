@@ -465,6 +465,12 @@ impl ShortcutAction for TranscribeAction {
             }
         }
 
+        // Atype: with no model loaded yet, show Loading → Ready and record
+        // only once it is loaded; a load that fails twice records nothing.
+        if !crate::atype::model_gate::ensure_model_ready(app, &tm, self.post_process) {
+            return;
+        }
+
         let binding_id = binding_id.to_string();
         let tray_started = Instant::now();
         set_tray_state(app, TrayIconState::Recording);
