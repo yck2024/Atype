@@ -17,7 +17,7 @@ use crate::TranscriptionCoordinator;
 ///
 /// This function contains the shared logic for:
 /// - Looking up the action in ACTION_MAP
-/// - Handling the cancel binding (only fires when recording)
+/// - Handling the cancel binding (only fires when recording, or while a press waits for the speech model)
 /// - Routing transcribe bindings to the coordinator, which applies the
 ///   configured activation mode (toggle / push-to-talk / hold-or-toggle)
 ///
@@ -63,7 +63,7 @@ pub fn handle_shortcut_event(
     // Cancel binding: only fires when recording and key is pressed
     if binding_id == "cancel" {
         let audio_manager = app.state::<Arc<AudioRecordingManager>>();
-        if audio_manager.is_recording() && is_pressed {
+        if (audio_manager.is_recording() || crate::atype::model_gate::is_waiting()) && is_pressed {
             action.start(app, binding_id, hotkey_string);
         }
         return;
