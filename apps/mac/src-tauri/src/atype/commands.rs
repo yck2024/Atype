@@ -275,11 +275,15 @@ pub fn get_atype_stats(app: AppHandle) -> Result<AtypeStats, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn atype_polish(app: AppHandle, text: String) -> String {
-    local_polish(&text, &config::load(&app))
+    local_polish(
+        &text,
+        &config::load(&app),
+        &crate::settings::get_settings(&app).selected_language,
+    )
 }
 
-fn local_polish(text: &str, cfg: &AtypeConfig) -> String {
-    super::zh_post::polish(&super::local_text(text, cfg))
+fn local_polish(text: &str, cfg: &AtypeConfig, selected_language: &str) -> String {
+    super::zh_post::polish_for(&super::local_text(text, cfg), selected_language)
 }
 
 fn count_chars(text: &str) -> u64 {
@@ -514,7 +518,7 @@ mod tests {
     fn polish_command_wraps_zh_post() {
         let cfg = AtypeConfig::default();
         assert_eq!(
-            local_polish("我们明天下午3:30开会,地点在Costco旁边.", &cfg),
+            local_polish("我们明天下午3:30开会,地点在Costco旁边.", &cfg, "auto"),
             "我們明天下午 3:30 開會，地點在 Costco 旁邊。"
         );
         let cfg = AtypeConfig {
@@ -524,6 +528,6 @@ mod tests {
             }],
             ..AtypeConfig::default()
         };
-        assert_eq!(local_polish("嗯，存在iclo上", &cfg), "存在 iCloud 上");
+        assert_eq!(local_polish("嗯，存在iclo上", &cfg, "auto"), "存在 iCloud 上");
     }
 }
