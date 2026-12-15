@@ -313,6 +313,10 @@ fn is_stutter_gap(c: char) -> bool {
     matches!(c, '，' | ',' | '、' | ' ' | '…' | '-')
 }
 
+fn is_comma(c: char) -> bool {
+    matches!(c, '，' | ',' | '、')
+}
+
 fn is_han(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2A6DF)
 }
@@ -363,7 +367,9 @@ fn stutter_threshold(unit: &[char]) -> Option<usize> {
 
 /// Collapse a word said several times in a row, optionally with commas,
 /// spaces or hesitation sounds between the repeats, to the last time it was
-/// said: 「我，嗯，我覺得」 → 「我覺得」.
+/// said: 「我，嗯，我覺得」 → 「我覺得」. A bare comma between two repeats is a
+/// clause boundary (「我喜歡你，你呢」), so crossing one needs
+/// [`STUTTER_REPEATS`] repeats: 「我，我，我覺得」 → 「我覺得」.
 fn collapse_zh_stutters(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -379,6 +385,7 @@ fn collapse_zh_stutters(text: &str) -> String {
             };
             // `last` = where the last repeat starts.
             let (mut count, mut last, mut j) = (1, i, i + len);
+            let mut threshold = threshold;
             loop {
                 let mut k = j;
                 while k < chars.len()
@@ -387,6 +394,12 @@ fn collapse_zh_stutters(text: &str) -> String {
                     k += 1;
                 }
                 if k + len <= chars.len() && chars[k..k + len] == *unit {
+                    let gap = &chars[j..k];
+                    if gap.iter().any(|c| is_comma(*c))
+                        && !gap.iter().any(|c| HESITATIONS.contains(c))
+                    {
+                        threshold = threshold.max(STUTTER_REPEATS);
+                    }
                     count += 1;
                     last = k;
                     j = k + len;
@@ -648,6 +661,15 @@ mod tests {
     fn stutters_collapse_but_reduplication_stays() {
         assert_eq!(strip_fillers("我我我覺得可以"), "我覺得可以");
         assert_eq!(strip_fillers("我，我，我覺得可以"), "我覺得可以");
+        for kept in [
+            "我喜歡你，你呢",
+            "我愛你，你愛我",
+            "我問他，他說不行",
+            "我要這個，這個很好",
+            "這是我們，我們的",
+        ] {
+            assert_eq!(strip_fillers(kept), kept);
+        }
         assert_eq!(strip_fillers("我，嗯，我覺得可以"), "我覺得可以");
         assert_eq!(strip_fillers("我們我們明天見"), "我們明天見");
         assert_eq!(strip_fillers("我我我我我我覺得"), "我覺得");
