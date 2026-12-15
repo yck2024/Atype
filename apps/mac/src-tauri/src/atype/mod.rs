@@ -12,6 +12,8 @@
 //! - Shift+F2 AI style rotation → [`style`]
 //! - `actions::TranscribeAction::start` → [`live_preview_enabled`] (words on
 //!   the Live card while recording, see [`live_preview`])
+//! - `actions::TranscribeAction::stop` → [`end_recording`] (fixes the
+//!   session's AI style, see [`SessionStyle`])
 
 pub mod brain;
 pub mod commands;
@@ -102,9 +104,9 @@ pub fn prompt_for_call(
     cfg.llm_timeout_ms
 }
 
-/// Use the style the session started with, if that prompt still exists, so
-/// a style change (settings page, iPhone sync) while it records or processes
-/// does not change its output.
+/// Use the session's style (see [`SessionStyle`]), if that prompt still
+/// exists, so a style change from the settings page or an iPhone sync while
+/// the session records or processes does not change its output.
 fn use_session_prompt(settings: &mut crate::settings::AppSettings, session: Option<&str>) {
     if let Some(id) = session.filter(|id| settings.post_process_prompts.iter().any(|p| p.id == *id))
     {
@@ -112,26 +114,93 @@ fn use_session_prompt(settings: &mut crate::settings::AppSettings, session: Opti
     }
 }
 
+/// The AI style of the running session. It is taken when the recording
+/// starts; while an F2 (AI command) session records, Shift+F2 may still move
+/// it ([`style::cycle`]). It is fixed when the recording ends, so the rewrite
+/// uses the style that was showing at that moment.
+#[derive(Debug, Default)]
+pub(crate) struct SessionStyle {
+    prompt: Option<String>,
+    /// Whether Shift+F2 may still change `prompt`: an F2 session that is
+    /// still recording.
+    open: bool,
+}
+
+impl SessionStyle {
+    const fn new() -> Self {
+        Self {
+            prompt: None,
+            open: false,
+        }
+    }
+
+    fn begin(&mut self, prompt: Option<String>, command: bool) {
+        self.prompt = prompt;
+        self.open = command;
+    }
+
+    /// An F1 session upgraded to a command session while recording.
+    fn open_for_command(&mut self) {
+        self.open = true;
+    }
+
+    /// The session's style id.
+    pub(crate) fn prompt(&self) -> Option<&str> {
+        self.prompt.as_deref()
+    }
+
+    /// Move the session to `id`. Refused (false) unless an F2 session is
+    /// still recording.
+    pub(crate) fn step(&mut self, id: &str) -> bool {
+        if self.open {
+            self.prompt = Some(id.to_string());
+        }
+        self.open
+    }
+
+    /// The recording ended: the style is fixed for the rest of the session.
+    fn close(&mut self) {
+        self.open = false;
+    }
+}
+
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 static COMMAND_UPGRADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static SESSION_PROMPT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static SESSION: std::sync::Mutex<SessionStyle> = std::sync::Mutex::new(SessionStyle::new());
+
+fn session() -> std::sync::MutexGuard<'static, SessionStyle> {
+    SESSION.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn session_prompt() -> Option<String> {
-    SESSION_PROMPT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+    session().prompt.clone()
+}
+
+/// Run `f` on the session's style while an F2 session records; `None`
+/// (without running `f`) otherwise. The lock is held throughout, so the
+/// recording cannot end halfway through a Shift+F2 step.
+pub(crate) fn with_recording_command_session<R>(
+    f: impl FnOnce(&mut SessionStyle) -> R,
+) -> Option<R> {
+    let mut session = session();
+    session.open.then(|| f(&mut session))
+}
+
+/// The recording of the current session ended (its key released in
+/// hold-to-talk, or pressed again): its AI style no longer changes.
+pub fn end_recording() {
+    session().close();
 }
 
 /// Start of a recording session: tell the overlay which mode and AI style it
-/// is in, remember that style for the session, and forget any upgrade left
-/// from the previous session.
+/// is in, remember that style for the session (Shift+F2 may still move it
+/// while an F2 session records), and forget any upgrade left from the
+/// previous session.
 pub fn begin_session(app: &AppHandle, command: bool) {
     COMMAND_UPGRADE.store(false, std::sync::atomic::Ordering::SeqCst);
     shared::sync(app);
     let style = style::current(app);
-    *SESSION_PROMPT.lock().unwrap_or_else(|e| e.into_inner()) =
-        style.as_ref().map(|s| s.id.clone());
+    session().begin(style.as_ref().map(|s| s.id.clone()), command);
     use tauri::Emitter;
     let _ = app.emit("atype-style", style);
     let _ = app.emit("atype-command-mode", command);
@@ -146,6 +215,7 @@ pub fn upgrade_to_command(pressed: &str, recording: &str) -> bool {
         return false;
     }
     COMMAND_UPGRADE.store(true, std::sync::atomic::Ordering::SeqCst);
+    session().open_for_command();
     if let Some(app) = APP.get() {
         use tauri::Emitter;
         let _ = app.emit("atype-command-mode", true);
@@ -294,6 +364,79 @@ mod tests {
         assert_eq!(
             settings.post_process_selected_prompt_id.as_deref(),
             Some(prompts::EMAIL_ID)
+        );
+    }
+
+    /// The prompt the rewrite of `session` uses when this Mac's selection
+    /// is `selected` (what `prompt_for_call` does for a command session).
+    fn rewrite_prompt(session: &SessionStyle, selected: &str) -> String {
+        let mut settings = crate::settings::get_default_settings();
+        prompts::add_missing(&mut settings.post_process_prompts);
+        settings.post_process_selected_prompt_id = Some(selected.into());
+        use_session_prompt(&mut settings, session.prompt());
+        settings.post_process_selected_prompt_id.unwrap()
+    }
+
+    #[test]
+    fn a_style_changed_while_f2_records_is_used_for_the_rewrite() {
+        let mut session = SessionStyle::new();
+        session.begin(Some(prompts::SMART_ID.into()), true);
+        assert!(session.step(prompts::EMAIL_ID));
+        session.close();
+        assert_eq!(
+            rewrite_prompt(&session, prompts::SMART_ID),
+            prompts::EMAIL_ID
+        );
+        // Several presses: the last style before the recording ended wins.
+        session.begin(Some(prompts::SMART_ID.into()), true);
+        assert!(session.step(prompts::EMAIL_ID));
+        assert!(session.step("atype_chat_reply"));
+        session.close();
+        assert_eq!(
+            rewrite_prompt(&session, prompts::EMAIL_ID),
+            "atype_chat_reply"
+        );
+    }
+
+    #[test]
+    fn no_change_while_recording_keeps_the_starting_style() {
+        let mut session = SessionStyle::new();
+        session.begin(Some(prompts::EMAIL_ID.into()), true);
+        session.close();
+        // Even when the settings page changed this Mac's selection meanwhile.
+        assert_eq!(
+            rewrite_prompt(&session, prompts::SMART_ID),
+            prompts::EMAIL_ID
+        );
+    }
+
+    #[test]
+    fn a_press_while_processing_is_ignored() {
+        let mut session = SessionStyle::new();
+        session.begin(Some(prompts::SMART_ID.into()), true);
+        session.close();
+        assert!(!session.step(prompts::EMAIL_ID));
+        assert_eq!(
+            rewrite_prompt(&session, prompts::EMAIL_ID),
+            prompts::SMART_ID
+        );
+        // The next session starts from the current selection again.
+        session.begin(Some(prompts::EMAIL_ID.into()), true);
+        assert_eq!(session.prompt(), Some(prompts::EMAIL_ID));
+    }
+
+    #[test]
+    fn an_f1_recording_ignores_presses_until_upgraded_to_f2() {
+        let mut session = SessionStyle::new();
+        session.begin(Some(prompts::SMART_ID.into()), false);
+        assert!(!session.step(prompts::EMAIL_ID));
+        assert_eq!(session.prompt(), Some(prompts::SMART_ID));
+        session.open_for_command();
+        assert!(session.step(prompts::EMAIL_ID));
+        session.close();
+        assert_eq!(
+            rewrite_prompt(&session, prompts::SMART_ID),
+            prompts::EMAIL_ID
         );
     }
 

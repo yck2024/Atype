@@ -5,9 +5,11 @@
 //! setting the prompt picker changes. A rotation press only changes it on this
 //! Mac: the choice shared with the iPhone is remembered apart from it
 //! ([`AtypeConfig::shared_command_prompt_id`]). The choice stays until the
-//! next press. Presses while a session records or processes are ignored, and
-//! each session uses the style it started with ([`super::begin_session`]).
-//! With AI post-processing off there is no rotation.
+//! next press. A press while an F2 (AI command) session records also moves
+//! that session's style, and the rewrite uses the style showing when the
+//! recording ends ([`super::SessionStyle`]). Presses during an F1 recording
+//! or while a session processes are ignored. With AI post-processing off
+//! there is no rotation.
 //!
 //! Hooks into Handy code (each a one-line call):
 //! - `actions::ACTION_MAP` → [`CycleStyleAction`] for the `cycle_ai_style` binding
@@ -175,11 +177,12 @@ fn set_current(app: &AppHandle, id: &str) -> bool {
     true
 }
 
-/// One Shift+F2 press: move to the next style and show the badge. Ignored
-/// while a session records or processes; that session keeps its style.
+/// One Shift+F2 press: move to the next style and show the badge. While an
+/// F2 session records, the press moves that session's style too; during an
+/// F1 recording or while a session processes it is ignored.
 pub fn cycle(app: &AppHandle) {
     if crate::tray::is_busy(app) {
-        debug!("Atype style: rotation press ignored while a session is running");
+        cycle_while_recording(app);
         return;
     }
     super::shared::sync(app);
@@ -202,6 +205,39 @@ pub fn cycle(app: &AppHandle) {
             step.name, step.position, step.total
         );
         crate::overlay::show_style_badge(app, &step);
+    }
+}
+
+/// A press while a session runs. Only an F2 session that is still recording
+/// takes it: the next style becomes the session's style (the rewrite uses
+/// it) and this Mac's selection (it stays for the next session), and the
+/// recording card shows it. The recording itself is not touched.
+fn cycle_while_recording(app: &AppHandle) {
+    let settings = get_settings(app);
+    if !settings.post_process_enabled {
+        return;
+    }
+    let cfg: AtypeConfig = config::load(app);
+    let stepped = super::with_recording_command_session(|session| {
+        let step = next(
+            &cfg.style_rotation,
+            &settings.post_process_prompts,
+            session.prompt(),
+        )?;
+        session.step(&step.id);
+        Some(step)
+    });
+    match stepped {
+        None => debug!("Atype style: rotation press ignored; no F2 session is recording"),
+        Some(None) => warn!("Atype style: no prompt of the rotation exists; nothing to switch to"),
+        Some(Some(step)) => {
+            set_current(app, &step.id);
+            info!(
+                "Atype style: {} ({}/{}) for the recording session",
+                step.name, step.position, step.total
+            );
+            crate::overlay::show_style_in_session(app, &step);
+        }
     }
 }
 

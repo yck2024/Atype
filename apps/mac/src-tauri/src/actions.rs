@@ -613,6 +613,9 @@ impl ShortcutAction for TranscribeAction {
     }
 
     fn stop(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
+        // Atype: the AI style is fixed from here on (Shift+F2 could move it
+        // while the F2 session recorded).
+        crate::atype::end_recording();
         let tm = Arc::clone(&app.state::<Arc<TranscriptionManager>>());
         let preview_id = tm.stop_live_preview();
 

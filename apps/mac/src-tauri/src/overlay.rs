@@ -628,8 +628,8 @@ pub fn show_streaming_overlay(app_handle: &AppHandle) {
 const STYLE_BADGE_MS: u64 = 1500;
 
 /// Atype: show the AI style badge after a Shift+F2 press, then hide it unless
-/// a session showed the overlay in the meantime. Never shown while a session
-/// is running (`atype::style::cycle` ignores those presses).
+/// a session showed the overlay in the meantime. Only while idle; a press
+/// during an F2 recording goes to [`show_style_in_session`].
 pub fn show_style_badge(app_handle: &AppHandle, style: &crate::atype::style::StyleInfo) {
     if settings::get_settings(app_handle).overlay_style == OverlayStyle::None {
         return;
@@ -650,6 +650,19 @@ pub fn show_style_badge(app_handle: &AppHandle, style: &crate::atype::style::Sty
             }
         });
     });
+}
+
+/// Atype: a Shift+F2 press while an F2 session records. The recording card
+/// stays as it is (same state, live words untouched); its control row shows
+/// the badge for [`STYLE_BADGE_MS`], then the new style name.
+pub fn show_style_in_session(app_handle: &AppHandle, style: &crate::atype::style::StyleInfo) {
+    if settings::get_settings(app_handle).overlay_style == OverlayStyle::None {
+        return;
+    }
+    if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
+        let _ = overlay_window.emit("atype-style", style);
+        let _ = overlay_window.emit("atype-style-step", STYLE_BADGE_MS);
+    }
 }
 
 /// Shows the transcribing overlay window

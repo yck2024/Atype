@@ -186,7 +186,7 @@
           },
           "cycle_ai_style": {
             "name": "Switch AI style",
-            "description": "Steps through the AI styles the AI command hotkey uses (the list under Prompts). The style stays until you press it again; presses while recording are ignored."
+            "description": "Steps through the AI styles the AI command hotkey uses (the list under Prompts). The style stays until you press it again. During an AI command recording it also changes that recording's style (the one showing when the recording ends is used); presses during a main hotkey recording or while the AI is processing are ignored."
           }
         },
         "errors": {

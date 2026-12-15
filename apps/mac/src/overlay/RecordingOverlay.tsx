@@ -42,6 +42,10 @@ const RecordingOverlay: React.FC = () => {
   const [commandMode, setCommandMode] = useState(false);
   // Atype: the AI style of this session, or the one the badge announces.
   const [aiStyle, setAiStyle] = useState<AiStyle | null>(null);
+  // Atype: bumped by a Shift+F2 press while an F2 session records; the
+  // control row shows the style badge until it is cleared (0).
+  const [styleStep, setStyleStep] = useState(0);
+  const styleStepTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // `Stream::play()` returning does not mean hardware callbacks are flowing.
   // Stay visually in an arming state until the backend processes the first
   // actual microphone sample chunk.
@@ -80,6 +84,7 @@ const RecordingOverlay: React.FC = () => {
         // recording-ready while the awaits below are in flight; resetting after
         // them would overwrite that event and leave the overlay stuck arming.
         if (overlayState === "recording" || overlayState === "streaming") {
+          setStyleStep(0);
           setCaptureReady(false);
           smoothedLevelsRef.current = Array(16).fill(0);
           setLevels(Array(WAVE_BARS).fill(0));
@@ -119,6 +124,18 @@ const RecordingOverlay: React.FC = () => {
         (event) => setAiStyle(event.payload ?? null),
       );
 
+      const unlistenStyleStep = await listen<number>(
+        "atype-style-step",
+        (event) => {
+          if (styleStepTimer.current) clearTimeout(styleStepTimer.current);
+          setStyleStep((n) => n + 1);
+          styleStepTimer.current = setTimeout(
+            () => setStyleStep(0),
+            event.payload || 1500,
+          );
+        },
+      );
+
       const unlistenHide = await listen("hide-overlay", () => {
         setIsVisible(false);
         setCaptureReady(false);
@@ -155,6 +172,7 @@ const RecordingOverlay: React.FC = () => {
         unlistenShow();
         unlistenMode();
         unlistenStyle();
+        unlistenStyleStep();
         unlistenHide();
         unlistenReady();
         unlistenLevel();
@@ -232,32 +250,61 @@ const RecordingOverlay: React.FC = () => {
     </button>
   );
 
-  // dot (left) | waveform (center) | timer + cancel (right) — same structure for
-  // pill & panel, so the Live morph is a pure width change.
-  const listeningRow = (showTimer: boolean, showCancel: boolean) => (
-    <div className="sbase">
+  // Atype: Shift+F2 while an F2 session records. The control row shows the
+  // badge for ~1.5 s (the live words above are untouched), then the new name.
+  const styleStepRow = (style: AiStyle, showCancel: boolean) => (
+    <div className="sbase sstep" role="status">
       <div className="sbase-l">
-        {commandMode ? (
-          <>
-            <span
-              className={`sspark ${captureReady ? "" : "arming"}`}
-              aria-hidden="true"
-            >
-              {AI_SPARK}
-            </span>
-            {aiStyle && <span className="sstyle-name">{aiStyle.name}</span>}
-          </>
-        ) : (
-          <span className={`sdot ${captureReady ? "ready" : "arming"}`} />
+        <span className="sspark" aria-hidden="true">
+          {AI_SPARK}
+        </span>
+      </div>
+      <span key={styleStep} className="sstep-label">
+        <span className="sstep-name">
+          {t("overlay.style", { name: style.name })}
+        </span>
+        {style.position > 0 && (
+          <span className="sbadge-count">
+            {t("overlay.styleCount", {
+              position: style.position,
+              total: style.total,
+            })}
+          </span>
         )}
-      </div>
-      {waveform}
-      <div className="sbase-r">
-        {showTimer && <span className="stimer">{fmtTime(elapsed)}</span>}
-        {showCancel && cancelBtn}
-      </div>
+      </span>
+      <div className="sbase-r">{showCancel && cancelBtn}</div>
     </div>
   );
+
+  // dot (left) | waveform (center) | timer + cancel (right) — same structure for
+  // pill & panel, so the Live morph is a pure width change.
+  const listeningRow = (showTimer: boolean, showCancel: boolean) =>
+    commandMode && aiStyle && styleStep > 0 ? (
+      styleStepRow(aiStyle, showCancel)
+    ) : (
+      <div className="sbase">
+        <div className="sbase-l">
+          {commandMode ? (
+            <>
+              <span
+                className={`sspark ${captureReady ? "" : "arming"}`}
+                aria-hidden="true"
+              >
+                {AI_SPARK}
+              </span>
+              {aiStyle && <span className="sstyle-name">{aiStyle.name}</span>}
+            </>
+          ) : (
+            <span className={`sdot ${captureReady ? "ready" : "arming"}`} />
+          )}
+        </div>
+        {waveform}
+        <div className="sbase-r">
+          {showTimer && <span className="stimer">{fmtTime(elapsed)}</span>}
+          {showCancel && cancelBtn}
+        </div>
+      </div>
+    );
 
   // spinner (left) | label (center) | cancel (right) — same 3-zone grid as the
   // listening row, so the label is centered.
