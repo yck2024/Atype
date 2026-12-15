@@ -156,6 +156,10 @@ fn fkey_is_down(_binding: &str) -> bool {
 /// looked like F1/F2 being released, and ended the recording early. This
 /// holds such a release back while the key is still physically down and
 /// delivers it once the key really comes up.
+///
+/// The Shift+F2 style binding is exempt: its release does nothing, and
+/// holding it back would make the next Shift+F2 match during the same F2
+/// hold look like a repeat and swallow it.
 #[derive(Default)]
 pub struct HeldFKeys {
     /// `(binding id, hotkey string)` whose release is held back.
@@ -180,6 +184,9 @@ impl HeldFKeys {
         is_pressed: bool,
         is_down: impl Fn(&str) -> bool,
     ) -> bool {
+        if binding_id == super::style::BINDING_ID {
+            return true;
+        }
         let before = self.held.len();
         self.held.retain(|(id, _)| id != binding_id);
         let was_held = self.held.len() != before;
@@ -290,6 +297,28 @@ mod tests {
             vec![(id.to_string(), "f2".to_string())]
         );
         assert!(held.released_with(up).is_empty());
+    }
+
+    #[test]
+    fn shift_f2_while_f2_is_held_never_releases_f2() {
+        let mut held = HeldFKeys::default();
+        let down = |_: &str| true;
+        let f2 = "transcribe_with_post_process";
+        let style = crate::atype::style::BINDING_ID;
+        assert!(held.forward_with(f2, "f2", true, down));
+        for _ in 0..2 {
+            // Shift goes down and F2 repeats with it: the style binding
+            // matches; F2's own binding gets no event.
+            assert!(held.forward_with(style, "shift+f2", true, down));
+            // Shift comes up: both report a release. F2's is held back (the
+            // recording goes on), the style binding's passes, so the next
+            // Shift+F2 is a new press, not a repeat.
+            assert!(!held.forward_with(f2, "f2", false, down));
+            assert!(held.forward_with(style, "shift+f2", false, down));
+            // F2 repeats without Shift: the same hold, swallowed.
+            assert!(!held.forward_with(f2, "f2", true, down));
+        }
+        assert!(held.released_with(down).is_empty());
     }
 
     #[test]
