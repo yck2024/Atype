@@ -856,7 +856,10 @@
     "processing": "AI 整理中…",
     "composing": "AI 撰寫中…",
     "style": "AI 風格：{{name}}",
-    "styleCount": "（{{position}}/{{total}}）"
+    "styleCount": "（{{position}}/{{total}}）",
+    "loadingModel": "載入語音模型中…",
+    "modelReady": "就緒",
+    "modelFailed": "語音模型載入失敗"
   },
   "whatsNew": {
     "title": "Atype v{{version}} 新功能"

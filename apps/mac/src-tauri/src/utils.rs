@@ -96,6 +96,9 @@ pub(crate) fn cancel_operation(app: &AppHandle) -> bool {
     // Unregister the cancel shortcut asynchronously
     shortcut::unregister_cancel_shortcut(app);
 
+    // Atype: a press still waiting for the speech model ends here
+    crate::atype::model_gate::cancel_wait();
+
     // Cancel any ongoing recording
     let audio_manager = app.state::<Arc<AudioRecordingManager>>();
     let recording_was_active = audio_manager.is_recording();

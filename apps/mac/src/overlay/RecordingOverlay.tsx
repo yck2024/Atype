@@ -18,7 +18,11 @@ type OverlayState =
   | "transcribing"
   | "processing"
   // Atype: the Shift+F2 AI style badge (shown for ~1.5 s while idle).
-  | "style";
+  | "style"
+  // Atype: a press that found no speech model loaded waits for it.
+  | "model_loading"
+  | "model_ready"
+  | "model_failed";
 
 /** Atype: `atype::style::StyleInfo`. position is 1-based, 0 = outside the rotation. */
 interface AiStyle {
@@ -406,6 +410,46 @@ const RecordingOverlay: React.FC = () => {
                 )}
               </>
             )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ---- Atype: the speech model is loading for this press, then ready (the
+  // recording starts right after), or it failed to load twice.
+  if (
+    state === "model_loading" ||
+    state === "model_ready" ||
+    state === "model_failed"
+  ) {
+    const label =
+      state === "model_loading"
+        ? t("overlay.loadingModel")
+        : state === "model_ready"
+          ? t("overlay.modelReady")
+          : t("overlay.modelFailed");
+    return (
+      <div
+        dir={direction}
+        className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
+      >
+        <div
+          className={`scard compact cmodel ${commandMode ? "ai" : ""}`}
+          role="status"
+        >
+          <div className="sbase">
+            <div className="sbase-l">
+              {state === "model_loading" ? (
+                <span className="sspinner" />
+              ) : (
+                <span
+                  className={`sdot ${state === "model_ready" ? "ready" : "failed"}`}
+                />
+              )}
+            </div>
+            <span className="swork-label">{label}</span>
+            <div className="sbase-r" />
           </div>
         </div>
       </div>

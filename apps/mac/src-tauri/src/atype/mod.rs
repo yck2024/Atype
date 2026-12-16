@@ -19,6 +19,8 @@
 //! - `actions::process_transcription_output` → [`local_text`] (dictionary and
 //!   spoken fillers), [`skip_llm_for_short`] (a short F2 sentence pastes the
 //!   local result) and [`add_translate_target`] (translation direction)
+//! - Model loading and the first press without a model → [`model_gate`]
+//! - `lib.rs` `run` → [`log_panics`] (a panic reaches the log file)
 
 pub mod app_style;
 pub mod brain;
@@ -29,6 +31,7 @@ pub mod dictionary;
 pub mod hotkey;
 pub mod japanese;
 pub mod live_preview;
+pub mod model_gate;
 pub mod prompts;
 pub mod shared;
 pub mod style;
@@ -443,6 +446,23 @@ fn append_to_selected_prompt(settings: &mut crate::settings::AppSettings, block:
     {
         prompt.prompt.push_str(block);
     }
+}
+
+/// Write every panic to the log file before the default hook runs. A release
+/// build launched from Finder has no terminal, so without this a panic that
+/// ends the app (one on the main thread aborts it) leaves no trace in
+/// `handy.log`.
+pub fn log_panics() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        log::error!(
+            "panic on thread '{}': {info}\n{backtrace}",
+            thread.name().unwrap_or("unnamed")
+        );
+        default_hook(info);
+    }));
 }
 
 /// Everything Atype wires up at runtime. Called once after Handy's managers

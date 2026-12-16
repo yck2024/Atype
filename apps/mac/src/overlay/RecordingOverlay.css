@@ -222,6 +222,11 @@
 .scard.compact.cworking {
   width: var(--ov-work-w);
 }
+/* Atype: "Loading speech model…" / "Ready" / the load failure need the room
+   of the F2 style pill. */
+.scard.compact.cmodel {
+  width: var(--ov-style-w);
+}
 
 /* text region — auto-height open via grid-rows trick; region fades as a whole */
 .stext {
@@ -329,6 +334,12 @@
   background: var(--s-accent);
   opacity: 1;
   animation: sdot-pulse 1.9s infinite;
+}
+/* Atype: the speech model could not be loaded. */
+.sdot.failed {
+  background: var(--color-error);
+  opacity: 1;
+  animation: none;
 }
 /* A quiet neutral dot while the host has not delivered its first sample yet. */
 .sdot.arming {

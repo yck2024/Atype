@@ -465,6 +465,12 @@ impl ShortcutAction for TranscribeAction {
             }
         }
 
+        // Atype: with no model loaded yet, show Loading → Ready and record
+        // only once it is loaded; a load that fails twice records nothing.
+        if !crate::atype::model_gate::ensure_model_ready(app, &tm, self.post_process) {
+            return;
+        }
+
         let binding_id = binding_id.to_string();
         let tray_started = Instant::now();
         set_tray_state(app, TrayIconState::Recording);
@@ -593,6 +599,7 @@ impl ShortcutAction for TranscribeAction {
             // Starting failed (for example due to blocked microphone permissions).
             // Revert UI state so we don't stay stuck in the recording overlay.
             tm.cancel_stream();
+            shortcut::unregister_cancel_shortcut(app);
             utils::hide_recording_overlay(app);
             set_tray_state(app, TrayIconState::Idle);
             if let Some(err) = recording_error {
