@@ -5,7 +5,9 @@
 //! - `ModelManager::get_available_models` → [`shape_model_list`]
 //! - `actions::process_transcription_output` → [`zh_post::polish`] and the
 //!   LLM time budget from [`config::AtypeConfig::llm_timeout_ms`]
-//! - `lib.rs` setup → [`init`] (second-brain listener)
+//! - `lib.rs` setup → [`init`] (second-brain listener, launch and daily
+//!   update checks in [`update`])
+//! - Tray 「檢查更新...」 and `trigger_update_check` → [`update::check_now`]
 //! - `lib.rs` `collect_commands!` → [`commands`] (the 個人化 settings page)
 //! - `actions::process_transcription_output` → [`add_japanese_guard`] (Japanese
 //!   stays Japanese: [`japanese`] replaces the Chinese layer for Japanese)
@@ -35,6 +37,7 @@ pub mod model_gate;
 pub mod prompts;
 pub mod shared;
 pub mod style;
+pub mod update;
 pub mod zh_post;
 
 use crate::managers::model::ModelInfo;
@@ -472,6 +475,7 @@ pub fn init(app: &AppHandle) {
     defaults::apply_once(app);
     shared::sync(app);
     brain::init(app);
+    update::init(app);
 }
 
 /// Models shown in the UI / CLI, in display order. The first entry is the

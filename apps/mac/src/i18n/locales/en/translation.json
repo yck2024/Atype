@@ -8,7 +8,16 @@
     "quit": "Quit",
     "cancel": "Cancel",
     "aiStyle": "AI Style: {name}",
-    "secureInputWarning": "⚠ Shortcuts blocked by Secure Input"
+    "secureInputWarning": "⚠ Shortcuts blocked by Secure Input",
+    "updateAvailableTitle": "Atype {version} is available",
+    "updateAvailableMessage": "You have {current}. Atype will download the update and restart.",
+    "updateNow": "Update Now",
+    "updateLater": "Later",
+    "updateUpToDate": "Atype {current} is up to date.",
+    "updateCheckFailed": "Couldn't check for updates: {error}",
+    "updateFailed": "Couldn't install the update: {error}",
+    "updateDevBuild": "Development builds don't check for updates. Only the installed Atype.app does.",
+    "updateOk": "OK"
   },
   "sidebar": {
     "general": "General",
