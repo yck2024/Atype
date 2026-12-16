@@ -11,6 +11,7 @@
 只支援 Apple 晶片（M1 以後）的 Mac。LLM 整理可用 Gemini API key，或透過 CLIProxyAPI 使用已登入的供應商。
 
 - **下載編好的 App**：到 [Releases](https://github.com/yck2024/Atype/releases/latest) 下載 zip，解壓縮，把 `Atype.app` 拖進「應用程式」再打開。App 已簽章並通過 Apple 公證，第一次打開時如果 macOS 提示這是從網路下載的 App，按「打開」就好。
+  如果你現在用的是 0.3.5 或更早版本，請先手動下載新版並覆蓋「應用程式」裡的 Atype。從 0.3.6 起，之後有新版可在 App 內更新，也可以從選單列選「檢查更新...」。
 - **自己編**：需要 Xcode Command Line Tools、Rust、bun、cmake，第一次約 5 到 10 分鐘。
 
 ```bash
