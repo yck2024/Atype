@@ -20,17 +20,7 @@
 
 ## 管線
 
-```mermaid
-flowchart LR
-  K[按住熱鍵] --> R[錄音]
-  R --> S[本機辨識<br/>SenseVoice Small]
-  S --> L{LLM 整理<br/>Gemini · 2.5 秒預算}
-  L -->|回來| Z[確定性中文層<br/>s2twp · 全形標點 · 中英空格]
-  L -->|逾時或失敗| Z
-  Z --> P[貼到目前的 App]
-  Z --> H[(歷史紀錄)]
-  H --> B[[第二大腦<br/>atype.jsonl · 每日 .md]]
-```
+見 [Mac 管線總覽](../README.md#怎麼運作)。
 
 ## 接下來（依序）
 

@@ -209,6 +209,51 @@ fn collapse_spaces(text: &str) -> String {
     out.trim().to_string()
 }
 
+fn is_kana(c: char) -> bool {
+    super::japanese::is_hiragana(c)
+        || matches!(
+            c as u32,
+            0x30A1..=0x30FA | 0x30FD..=0x30FF | 0xFF66..=0xFF6F | 0xFF71..=0xFF9D
+        )
+}
+
+/// Characters Japanese writes without spaces between them: kana, kanji and
+/// CJK punctuation. Not Hangul, and not the dash, which Latin text uses too.
+/// Long vowel marks are join boundaries but not evidence of Japanese on their
+/// own: a model number like `ABｰ123` can contain one.
+fn is_unspaced(c: char) -> bool {
+    is_kana(c)
+        || is_han(c)
+        || (is_fullwidth_punct(c) && c != '—')
+        || matches!(c, 'ー' | 'ｰ' | '・' | '々' | '〆' | '〇')
+}
+
+/// Remove ASCII spaces inside Japanese fragments at the paste and tray-copy
+/// boundaries. SenseVoice can insert them even in short utterances.
+///
+/// Detect kana in the output text, after dictionary correction, rather than
+/// reusing the language decision for Chinese formatting and LLM prompts. The
+/// cleanup must not feed back into those steps or the saved transcript.
+pub fn join_japanese(text: &str) -> String {
+    if !text.chars().any(is_kana) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(' ') {
+        let (before, spaces) = rest.split_at(start);
+        out.push_str(before);
+        rest = spaces.trim_start_matches(' ');
+        let joins = out.chars().next_back().is_some_and(is_unspaced)
+            && rest.chars().next().is_some_and(is_unspaced);
+        if !joins {
+            out.push_str(&spaces[..spaces.len() - rest.len()]);
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The whole deterministic layer, in order. Japanese (hiragana, or the language
 /// setting `selected_language` is `ja`) is not Chinese: it keeps its kanji and
 /// gets Japanese punctuation instead, see [`super::japanese`].
@@ -597,6 +642,49 @@ mod tests {
     fn chinese_without_kana_still_goes_through_the_chinese_layer() {
         // No kana, so the Chinese path (and its spacing) is unchanged.
         assert_eq!(polish("这个会议很重要"), "這個會議很重要");
+    }
+
+    #[test]
+    fn japanese_is_joined_without_spaces_between_words() {
+        for (text, joined) in [
+            // Regression: the owner's dictation.
+            (
+                "じゃあ、帰っ てからも 冷め ちゃ うね。w",
+                "じゃあ、帰ってからも冷めちゃうね。w",
+            ),
+            // What SenseVoice returned for other short utterances.
+            (
+                "じゃあ 帰っ てからも 冷め ちゃ うね。",
+                "じゃあ帰ってからも冷めちゃうね。",
+            ),
+            ("もう食べちゃっ たよ。", "もう食べちゃったよ。"),
+            ("東京 タ ワー", "東京タワー"),
+            ("タワ ー です", "タワーです"),
+            ("ﾀﾜ ｰ ﾃｽﾄ", "ﾀﾜｰﾃｽﾄ"),
+            ("時 々  「はい」 と 言う", "時々「はい」と言う"),
+        ] {
+            assert_eq!(join_japanese(text), joined);
+        }
+    }
+
+    #[test]
+    fn joining_japanese_keeps_every_other_space() {
+        for text in [
+            "與會人員：王小明 陳美玲",
+            "機型 ABｰ123，與會人員：王小明 陳美玲",
+            "機型 ABー123，與會人員：王小明 陳美玲",
+            "지금 집에 가고 있어요",
+            "I will be there",
+            "今日は iPhone 3 台を使う",
+            "東京 － 大阪に行く",
+            "はい\n いいえ ",
+        ] {
+            assert_eq!(join_japanese(text), text);
+        }
+        assert_eq!(
+            join_japanese("今日 は iPhone を 使う"),
+            "今日は iPhone を使う"
+        );
     }
 
     #[test]
