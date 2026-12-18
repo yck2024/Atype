@@ -219,6 +219,8 @@ fn is_kana(c: char) -> bool {
 
 /// Characters Japanese writes without spaces between them: kana, kanji and
 /// CJK punctuation. Not Hangul, and not the dash, which Latin text uses too.
+/// Long vowel marks are join boundaries but not evidence of Japanese on their
+/// own: a model number like `ABｰ123` can contain one.
 fn is_unspaced(c: char) -> bool {
     is_kana(c)
         || is_han(c)
@@ -226,12 +228,12 @@ fn is_unspaced(c: char) -> bool {
         || matches!(c, 'ー' | 'ｰ' | '・' | '々' | '〆' | '〇')
 }
 
-/// Remove the spaces between two Japanese characters, for text about to be
-/// pasted or copied. SenseVoice puts them between words, mostly in short
-/// utterances: 「帰っ てからも 冷め ちゃ うね。」.
+/// Remove ASCII spaces inside Japanese fragments at the paste and tray-copy
+/// boundaries. SenseVoice can insert them even in short utterances.
 ///
-/// Only text with kana counts as Japanese; anything else is returned as it
-/// is. Spaces next to Latin, digits or Hangul stay.
+/// Detect kana in the output text, after dictionary correction, rather than
+/// reusing the language decision for Chinese formatting and LLM prompts. The
+/// cleanup must not feed back into those steps or the saved transcript.
 pub fn join_japanese(text: &str) -> String {
     if !text.chars().any(is_kana) {
         return text.to_string();

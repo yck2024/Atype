@@ -62,10 +62,9 @@ fn local_time(ts: i64) -> DateTime<Local> {
         .unwrap_or_else(Local::now)
 }
 
-/// The text that was actually pasted: the LLM result when there is one.
-/// What was actually pasted: the LLM result when there is one, otherwise the
-/// raw transcription after the same local steps the paste got (dictionary,
-/// then the Chinese layer when it is on).
+/// Text to archive, derived from the history entry rather than the paste.
+/// The fallback uses the dictionary and optional local formatting, without
+/// the output-only cleanup in [`super::zh_post::join_japanese`].
 pub fn pasted_text(
     entry: &HistoryEntry,
     cfg: &super::config::AtypeConfig,

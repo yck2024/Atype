@@ -21,8 +21,8 @@
 //! - `actions::process_transcription_output` → [`local_text`] (dictionary and
 //!   spoken fillers), [`skip_llm_for_short`] (a short F2 sentence pastes the
 //!   local result) and [`add_translate_target`] (translation direction)
-//! - The paste in `actions::TranscribeAction::stop` and the tray's copy →
-//!   [`zh_post::join_japanese`] (no spaces between Japanese words)
+//! - Dictation output in `actions::TranscribeAction::stop` and tray copy →
+//!   [`zh_post::join_japanese`]
 //! - Model loading and the first press without a model → [`model_gate`]
 //! - `lib.rs` `run` → [`log_panics`] (a panic reaches the log file)
 
@@ -60,8 +60,7 @@ pub fn live_preview_enabled(app: &AppHandle) -> bool {
 /// The local steps every transcription gets before the LLM: the personal
 /// dictionary, then (when on) spoken fillers and stutters, skipped for
 /// Japanese like the Chinese layer (`selected_language` is the language
-/// setting). Without network, key or time for the LLM, this is what gets
-/// pasted (after the Chinese layer).
+/// setting). Without an LLM result, this is the input to final formatting.
 pub fn local_text(
     transcription: &str,
     cfg: &config::AtypeConfig,
