@@ -21,6 +21,8 @@
 //! - `actions::process_transcription_output` → [`local_text`] (dictionary and
 //!   spoken fillers), [`skip_llm_for_short`] (a short F2 sentence pastes the
 //!   local result) and [`add_translate_target`] (translation direction)
+//! - The paste in `actions::TranscribeAction::stop` and the tray's copy →
+//!   [`zh_post::join_japanese`] (no spaces between Japanese words)
 //! - Model loading and the first press without a model → [`model_gate`]
 //! - `lib.rs` `run` → [`log_panics`] (a panic reaches the log file)
 

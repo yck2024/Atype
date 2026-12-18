@@ -646,11 +646,12 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
     Ok((menu, tooltip))
 }
 
-fn last_transcript_text(entry: &HistoryEntry) -> &str {
-    entry
+fn last_transcript_text(entry: &HistoryEntry) -> String {
+    let text = entry
         .post_processed_text
         .as_deref()
-        .unwrap_or(&entry.transcription_text)
+        .unwrap_or(&entry.transcription_text);
+    crate::atype::zh_post::join_japanese(text)
 }
 
 pub fn set_tray_visibility(app: &AppHandle, visible: bool) {
@@ -760,6 +761,12 @@ mod tests {
     fn falls_back_to_raw_transcription() {
         let entry = build_entry("raw", None);
         assert_eq!(last_transcript_text(&entry), "raw");
+    }
+
+    #[test]
+    fn copies_japanese_without_spaces_between_words() {
+        let entry = build_entry("帰っ てからも 冷め ちゃ うね。", None);
+        assert_eq!(last_transcript_text(&entry), "帰ってからも冷めちゃうね。");
     }
 
     #[test]
