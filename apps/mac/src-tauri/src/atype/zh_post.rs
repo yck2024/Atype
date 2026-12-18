@@ -211,7 +211,10 @@ fn collapse_spaces(text: &str) -> String {
 
 fn is_kana(c: char) -> bool {
     super::japanese::is_hiragana(c)
-        || matches!(c as u32, 0x30A1..=0x30FA | 0x30FD..=0x30FF | 0xFF66..=0xFF9D)
+        || matches!(
+            c as u32,
+            0x30A1..=0x30FA | 0x30FD..=0x30FF | 0xFF66..=0xFF6F | 0xFF71..=0xFF9D
+        )
 }
 
 /// Characters Japanese writes without spaces between them: kana, kanji and
@@ -220,7 +223,7 @@ fn is_unspaced(c: char) -> bool {
     is_kana(c)
         || is_han(c)
         || (is_fullwidth_punct(c) && c != '—')
-        || matches!(c, 'ー' | '・' | '々' | '〆' | '〇')
+        || matches!(c, 'ー' | 'ｰ' | '・' | '々' | '〆' | '〇')
 }
 
 /// Remove the spaces between two Japanese characters, for text about to be
@@ -654,6 +657,8 @@ mod tests {
             ),
             ("もう食べちゃっ たよ。", "もう食べちゃったよ。"),
             ("東京 タ ワー", "東京タワー"),
+            ("タワ ー です", "タワーです"),
+            ("ﾀﾜ ｰ ﾃｽﾄ", "ﾀﾜｰﾃｽﾄ"),
             ("時 々  「はい」 と 言う", "時々「はい」と言う"),
         ] {
             assert_eq!(join_japanese(text), joined);
@@ -664,6 +669,8 @@ mod tests {
     fn joining_japanese_keeps_every_other_space() {
         for text in [
             "與會人員：王小明 陳美玲",
+            "機型 ABｰ123，與會人員：王小明 陳美玲",
+            "機型 ABー123，與會人員：王小明 陳美玲",
             "지금 집에 가고 있어요",
             "I will be there",
             "今日は iPhone 3 台を使う",
