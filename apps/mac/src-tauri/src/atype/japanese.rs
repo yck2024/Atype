@@ -110,7 +110,7 @@ const TRADITIONAL_TO_JAPANESE: &[(char, char)] = &[
 /// Appended to the LLM prompt for Japanese input (see `add_japanese_guard`).
 pub const PROMPT_GUARD: &str = "\n<japanese_input>\n<transcript> 是日文。以上要求「台灣正體中文」「不得出現簡體字」「中英之間加空格」「中文全形標點」的規則，不適用於日文：\n- 輸出維持日文（除非任務明確要求翻譯成別的語言），不要翻成中文。\n- 漢字一律用日本語的寫法（新字体），例如「本当」「会議」「説明」「体」「気」，絕對不要換成繁體中文字形（不可寫成「本當」「會議」）。\n- 標點用「、」「。」「？」「！」；日文與英文、數字之間不加空格。\n</japanese_input>\n";
 
-fn is_hiragana(c: char) -> bool {
+pub(super) fn is_hiragana(c: char) -> bool {
     matches!(c as u32, 0x3041..=0x3096 | 0x309D..=0x309F)
 }
 

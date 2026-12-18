@@ -20,6 +20,7 @@
 //! a hidden tray relies on tray-icon recreating it from the last applied
 //! icon/menu/tooltip, so those must only ever be set through the applier.
 
+use crate::atype::{config, dictionary, zh_post};
 use crate::managers::history::{HistoryEntry, HistoryManager};
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::TranscriptionManager;
@@ -646,12 +647,19 @@ fn build_menu(app: &AppHandle, inputs: &MenuInputs) -> tauri::Result<(Menu<tauri
     Ok((menu, tooltip))
 }
 
-fn last_transcript_text(entry: &HistoryEntry) -> String {
-    let text = entry
-        .post_processed_text
-        .as_deref()
-        .unwrap_or(&entry.transcription_text);
-    crate::atype::zh_post::join_japanese(text)
+fn last_transcript_text(
+    entry: &HistoryEntry,
+    load_dictionary: impl FnOnce() -> Vec<dictionary::DictEntry>,
+) -> String {
+    let corrected;
+    let text = match entry.post_processed_text.as_deref() {
+        Some(text) => text,
+        None => {
+            corrected = dictionary::apply(&entry.transcription_text, &load_dictionary());
+            &corrected
+        }
+    };
+    zh_post::join_japanese(text)
 }
 
 pub fn set_tray_visibility(app: &AppHandle, visible: bool) {
@@ -705,7 +713,7 @@ pub fn copy_last_transcript(app: &AppHandle) {
         }
     };
 
-    let text = last_transcript_text(&entry);
+    let text = last_transcript_text(&entry, || config::load(app).dictionary);
     if text.trim().is_empty() {
         warn!("Last completed transcription is empty; skipping tray copy.");
         return;
@@ -722,6 +730,7 @@ pub fn copy_last_transcript(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{last_transcript_text, load_tray_icon, MenuInputs, TrayDesired, TrayIconState};
+    use crate::atype::dictionary::DictEntry;
     use crate::managers::history::HistoryEntry;
 
     fn build_entry(transcription: &str, post_processed: Option<&str>) -> HistoryEntry {
@@ -753,20 +762,36 @@ mod tests {
 
     #[test]
     fn uses_post_processed_text_when_available() {
-        let entry = build_entry("raw", Some("processed"));
-        assert_eq!(last_transcript_text(&entry), "processed");
+        let entry = build_entry("raw", Some("帰っ てからも 冷め ちゃ うね。"));
+        assert_eq!(
+            last_transcript_text(&entry, || panic!("post-processed text needs no dictionary")),
+            "帰ってからも冷めちゃうね。"
+        );
     }
 
     #[test]
     fn falls_back_to_raw_transcription() {
         let entry = build_entry("raw", None);
-        assert_eq!(last_transcript_text(&entry), "raw");
+        assert_eq!(last_transcript_text(&entry, Vec::new), "raw");
     }
 
     #[test]
-    fn copies_japanese_without_spaces_between_words() {
+    fn copies_japanese_fallback_without_spaces_between_words() {
         let entry = build_entry("帰っ てからも 冷め ちゃ うね。", None);
-        assert_eq!(last_transcript_text(&entry), "帰ってからも冷めちゃうね。");
+        assert_eq!(
+            last_transcript_text(&entry, Vec::new),
+            "帰ってからも冷めちゃうね。"
+        );
+    }
+
+    #[test]
+    fn applies_dictionary_before_joining_raw_japanese() {
+        let entry = build_entry("田 中 は なこさん", None);
+        let dictionary = vec![DictEntry {
+            term: "田中 花子".to_string(),
+            aliases: vec!["田 中 は なこ".to_string()],
+        }];
+        assert_eq!(last_transcript_text(&entry, || dictionary), "田中花子さん");
     }
 
     #[test]

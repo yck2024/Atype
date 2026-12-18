@@ -210,10 +210,8 @@ fn collapse_spaces(text: &str) -> String {
 }
 
 fn is_kana(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x3041..=0x3096 | 0x309D..=0x309F | 0x30A1..=0x30FA | 0x30FD..=0x30FF | 0xFF66..=0xFF9D
-    )
+    super::japanese::is_hiragana(c)
+        || matches!(c as u32, 0x30A1..=0x30FA | 0x30FD..=0x30FF | 0xFF66..=0xFF9D)
 }
 
 /// Characters Japanese writes without spaces between them: kana, kanji and
