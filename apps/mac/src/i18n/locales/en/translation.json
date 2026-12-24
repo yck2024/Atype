@@ -287,12 +287,12 @@
         },
         "timeout": {
           "label": "LLM Time Budget",
-          "description": "If the AI takes longer than this, the formatted raw text is pasted instead",
+          "description": "If the AI takes longer than this, the formatted raw text is pasted instead. With a fallback, the wait can reach about 1.6x this",
           "value": "{{seconds}} s"
         },
         "commandTimeout": {
           "label": "AI command time budget",
-          "description": "Emails and meeting notes take longer; past this the formatted original is pasted"
+          "description": "Emails and meeting notes take longer; past this the formatted original is pasted. With a fallback, the wait can reach about 1.6x this"
         },
         "zhPost": {
           "label": "Chinese Formatting (Traditional, full-width punctuation, spacing)",

@@ -287,12 +287,12 @@
         },
         "timeout": {
           "label": "LLM 時間預算",
-          "description": "AI 超過這個時間就直接貼上排版後的原文",
+          "description": "AI 超過這個時間就直接貼上排版後的原文；用到備援時最久約等 1.6 倍",
           "value": "{{seconds}} 秒"
         },
         "commandTimeout": {
           "label": "AI 指令時間預算",
-          "description": "寫信、會議記錄需要較久；超過時間就貼上排版後的原文"
+          "description": "寫信、會議記錄需要較久；超過時間就貼上排版後的原文；用到備援時最久約等 1.6 倍"
         },
         "zhPost": {
           "label": "中文排版（繁體、全形標點、中英空格）",

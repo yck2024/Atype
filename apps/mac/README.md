@@ -121,12 +121,12 @@ bun run app:install
 | 欄位                       | 預設                             | 意思                                                                      |
 | -------------------------- | -------------------------------- | ------------------------------------------------------------------------- |
 | `zh_post_enabled`          | `true`                           | 每次都跑確定性中文層（繁體、全形標點、中英空格）                          |
-| `llm_timeout_ms`           | `2500`                           | LLM 的時間預算，超過就貼原文                                              |
+| `llm_timeout_ms`           | `2500`                           | LLM 的時間預算，超過就貼原文；用到備援時最久約等 1.6 倍                   |
 | `llm_on_main_hotkey`       | `false`                          | 主熱鍵也經過 LLM 整理（後處理開著時）                                     |
 | `brain_enabled`            | `true`                           | 寫入第二大腦                                                              |
 | `brain_dir`                | `null`                           | 第二大腦資料夾，`null` 用預設；可填 `~/Documents/Obsidian/Atype` 這類路徑 |
 | `dictionary`               | `[]`                             | 詞典，`{"term": "iCloud", "aliases": ["iclo"]}` 的清單                    |
-| `command_timeout_ms`       | `12000`                          | AI 指令快捷鍵的時間預算                                                   |
+| `command_timeout_ms`       | `12000`                          | AI 指令快捷鍵的時間預算；用到備援時最久約等 1.6 倍                        |
 | `style_rotation`           | `["atype_smart", "atype_email"]` | Shift + F2 依序輪流的提示詞 id，最多 5 個（在「後處理」頁編輯）           |
 | `live_preview`             | `true`                           | 「即時」浮窗對不支援串流的模型顯示即時預覽（開關在「進階」）              |
 | `llm_fallback`             | `null`                           | 備援的供應商與模型，`null` = 關（在「後處理」頁編輯）                     |
