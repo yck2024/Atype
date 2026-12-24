@@ -119,7 +119,14 @@ fn should_use_streaming_overlay(style: OverlayStyle, is_streaming: bool) -> bool
     style == OverlayStyle::Live && is_streaming
 }
 
-async fn post_process_transcription(settings: &AppSettings, transcription: &str) -> Option<String> {
+/// One LLM rewrite with the selected provider, model and prompt. `None` when
+/// it is not set up, fails or has no answer. `connect_timeout` bounds the
+/// connection step only; the caller bounds the whole call.
+pub(crate) async fn post_process_transcription(
+    settings: &AppSettings,
+    transcription: &str,
+    connect_timeout: Option<Duration>,
+) -> Option<String> {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
         return None;
@@ -197,7 +204,10 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
     // Ask these providers to skip reasoning/thinking — post-processing rarely
     // benefits from it and it adds seconds of latency. llm_client picks the
     // field the endpoint understands and retries without it if rejected.
-    let disable_reasoning = matches!(provider.id.as_str(), "custom" | "openrouter");
+    let options = crate::llm_client::ChatOptions {
+        disable_reasoning: matches!(provider.id.as_str(), "custom" | "openrouter"),
+        connect_timeout,
+    };
 
     if provider.supports_structured_output {
         debug!("Using structured outputs for provider '{}'", provider.id);
@@ -269,7 +279,7 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
             user_content,
             Some(system_prompt),
             Some(json_schema),
-            disable_reasoning,
+            options,
         )
         .await
         {
@@ -325,7 +335,7 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
         api_key,
         &model,
         processed_prompt,
-        disable_reasoning,
+        options,
     )
     .await
     {
@@ -344,9 +354,8 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
         }
         Err(e) => {
             error!(
-                "LLM post-processing failed for provider '{}': {}. Falling back to original transcription.",
-                provider.id,
-                e
+                "LLM post-processing failed for provider '{}': {}",
+                provider.id, e
             );
             None
         }
@@ -389,19 +398,9 @@ pub(crate) async fn process_transcription_output(
         && !crate::atype::skip_llm_for_short(&settings, &atype_cfg, command, &final_text);
     if post_process {
         let budget = std::time::Duration::from_millis(llm_timeout_ms.max(1));
+        // Atype: the selected model, then the fallback model when one is set.
         let outcome =
-            match tokio::time::timeout(budget, post_process_transcription(&settings, &final_text))
-                .await
-            {
-                Ok(result) => result,
-                Err(_) => {
-                    warn!(
-                    "Atype: LLM post-processing exceeded {} ms; pasting the deterministic result",
-                    llm_timeout_ms
-                );
-                    None
-                }
-            };
+            crate::atype::fallback::rewrite(&settings, &atype_cfg, &final_text, budget).await;
         if let Some(processed_text) = outcome {
             post_processed_text = Some(processed_text.clone());
             final_text = processed_text;

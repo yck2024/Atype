@@ -791,6 +791,8 @@ pub fn run(cli_args: CliArgs) {
             atype::commands::set_style_rotation,
             atype::commands::get_live_preview,
             atype::commands::set_live_preview,
+            atype::commands::get_llm_fallback,
+            atype::commands::set_llm_fallback,
             atype::commands::atype_polish,
             atype::commands::export_dictionary_csv,
             atype::commands::import_dictionary_csv,

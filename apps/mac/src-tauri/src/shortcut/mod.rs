@@ -1112,6 +1112,7 @@ pub fn change_post_process_base_url_setting(
 
     provider.base_url = base_url;
     settings::write_settings(&app, settings);
+    crate::atype::fallback::settings_changed();
     Ok(())
 }
 
@@ -1141,6 +1142,7 @@ pub fn change_post_process_api_key_setting(
     validate_provider_exists(&settings, &provider_id)?;
     settings.post_process_api_keys.insert(provider_id, api_key);
     settings::write_settings(&app, settings);
+    crate::atype::fallback::settings_changed();
     Ok(())
 }
 
@@ -1155,6 +1157,7 @@ pub fn change_post_process_model_setting(
     validate_provider_exists(&settings, &provider_id)?;
     settings.post_process_models.insert(provider_id, model);
     settings::write_settings(&app, settings);
+    crate::atype::fallback::settings_changed();
     Ok(())
 }
 
@@ -1165,6 +1168,7 @@ pub fn set_post_process_provider(app: AppHandle, provider_id: String) -> Result<
     validate_provider_exists(&settings, &provider_id)?;
     settings.post_process_provider_id = provider_id;
     settings::write_settings(&app, settings);
+    crate::atype::fallback::settings_changed();
     Ok(())
 }
 

@@ -75,6 +75,10 @@ pub struct AtypeConfig {
     pub app_style_memory: bool,
     /// The remembered styles, most recent first. Managed by the app.
     pub app_styles: Vec<super::app_style::AppStyle>,
+    /// Second provider and model for the LLM step, tried when the selected
+    /// one fails (see `atype::fallback`). `None` = off. Mac only. Edited with
+    /// `set_llm_fallback`, not `set_atype_config`.
+    pub llm_fallback: Option<super::fallback::LlmFallback>,
 }
 
 impl Default for AtypeConfig {
@@ -97,6 +101,7 @@ impl Default for AtypeConfig {
             short_skip_chars: 6,
             app_style_memory: true,
             app_styles: Vec::new(),
+            llm_fallback: None,
         }
     }
 }
