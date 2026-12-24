@@ -25,8 +25,7 @@
 //!   [`zh_post::join_japanese`]
 //! - Model loading and the first press without a model → [`model_gate`]
 //! - `actions::process_transcription_output` → [`fallback::rewrite`] (a second
-//!   model when the selected one fails); the provider commands in
-//!   `shortcut/mod.rs` → [`fallback::settings_changed`]
+//!   model when the selected one fails)
 //! - `lib.rs` `run` → [`log_panics`] (a panic reaches the log file)
 
 pub mod app_style;

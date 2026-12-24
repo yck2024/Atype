@@ -382,7 +382,7 @@ pub(crate) async fn process_transcription_output(
 
     // Atype: the personal dictionary fixes misheard terms and spoken fillers
     // go locally first, and the dictionary's terms go to the LLM as
-    // <known_terms>. The LLM gets a bounded time budget; past it, the
+    // <known_terms>. Each LLM attempt gets a bounded time; with no answer, the
     // deterministic layer below runs on the locally cleaned transcription and
     // that is what gets pasted. A short F2 sentence in a cleanup style skips
     // the LLM.

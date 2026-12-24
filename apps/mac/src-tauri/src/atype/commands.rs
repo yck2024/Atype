@@ -118,7 +118,6 @@ pub fn set_atype_config(app: AppHandle, config: AtypeConfig) -> Result<AtypeConf
         *stored = cfg;
         (dictionary_changed, brain_moved)
     })?;
-    super::fallback::settings_changed();
     if brain_moved {
         // A different folder may already hold a newer shared file.
         super::shared::sync(&app);
@@ -261,7 +260,6 @@ pub fn set_llm_fallback(
         .map(|f| f.checked(&crate::settings::get_settings(&app)))
         .transpose()?;
     config::update(&app, |cfg| cfg.llm_fallback = fallback.clone())?;
-    super::fallback::settings_changed();
     Ok(fallback)
 }
 

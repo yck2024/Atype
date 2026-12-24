@@ -78,7 +78,7 @@ Atype 要能把字貼進其他 App，需要「系統設定 → 隱私權與安�
 2. 同一區的「備援」選供應商。同一個 proxy 換模型就再選一次 CLI Proxy，然後選「備援模型」。
 3. 備援若是別的供應商，網址與金鑰用該供應商已存的設定：先把它選成主要供應商填好，再選回來。
 
-兩個模型共用原本的時間預算，最久的等待不變：主要的最多用 60%，剩下的留給備援。主要的失敗後 60 秒內直接用備援，之後再試主要的；改設定會立刻重試。兩個都失敗就貼本機處理過的文字。這次是誰回答的，看紀錄檔裡 `Atype: the main model answered`／`Atype: the fallback model answered` 那一行。Apple Intelligence 不能當備援。數字與理由見 [ADR 0003](../../docs/adr/0003-llm-fallback.md)。
+每次都先試主要的模型。設了備援後，主要的最多用時間預算的 60%，失敗或超過就換備援；備援另外有完整的時間預算。所以最久的等待是預算的 1.6 倍（主熱鍵預設 2.5 秒 → 4 秒，AI 指令 12 秒 → 19.2 秒），沒設備援時不變。兩個都失敗就貼本機處理過的文字。這次是誰回答的，看紀錄檔裡 `Atype: the main model answered`／`Atype: the fallback model answered` 那一行。Apple Intelligence 不能當備援。數字與理由見 [ADR 0003](../../docs/adr/0003-llm-fallback.md)。
 
 ## 換 App 圖示
 
@@ -148,7 +148,7 @@ bun run app:install
 | `defaults.rs`     | 一次性把 Atype 的偏好套到既有設定（後處理開、繁體、歷史 300 筆）                                                                                                                                                                                                         |
 | `style.rs`        | Shift + F2 輪播 AI 風格：下一個風格、跳過已刪的提示詞、小標籤與選單列清單                                                                                                                                                                                                |
 | `app_style.rs`    | 每個 App 記住 AI 風格：只讀前景 App 的 bundle id，記在 `atype.json`                                                                                                                                                                                                      |
-| `fallback.rs`     | AI 整理的備援：主要模型失敗時改用第二個模型，分配時間預算，失敗後冷卻 60 秒 |
+| `fallback.rs`     | AI 整理的備援：主要模型失敗時改用第二個模型，決定兩次嘗試各有多少時間 |
 | `update.rs`       | App 內更新：打開後與每天檢查 GitHub release 的 `latest.json`，錄音與轉錄結束後才跳「立即更新／稍後」，下載、驗證簽章、換掉 App 後重新啟動                                                                                                                                |
 | `mod.rs`          | 中文模型清單與推薦順序、主熱鍵是否走 LLM                                                                                                                                                                                                                                 |
 
