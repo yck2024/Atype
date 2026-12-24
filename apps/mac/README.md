@@ -70,6 +70,16 @@ Atype 要能把字貼進其他 App，需要「系統設定 → 隱私權與安�
 
 **Dock**：設定完成後，Atype 開啟時只出現在選單列，不會出現在 Dock。從選單列圖示打開設定視窗時 Dock 才會暫時出現圖示，關掉視窗就消失。想每次開啟都顯示視窗，到「進階」關掉「隱藏啟動」。
 
+## AI 整理的備援模型
+
+主要的模型失敗或太慢時，可以自動改用另一個模型，例如主要端點只在某些網路連得到。預設關閉。
+
+1. 「後處理」→ 供應商選 CLI Proxy，填網址（含 `/v1`），按模型旁的重新整理，選主要模型。
+2. 同一區的「備援」選供應商。同一個 proxy 換模型就再選一次 CLI Proxy，然後選「備援模型」。
+3. 備援若是別的供應商，網址與金鑰用該供應商已存的設定：先把它選成主要供應商填好，再選回來。
+
+兩個模型共用原本的時間預算，最久的等待不變：主要的最多用 60%，剩下的留給備援。主要的失敗後 60 秒內直接用備援，之後再試主要的；改設定會立刻重試。兩個都失敗就貼本機處理過的文字。這次是誰回答的，看紀錄檔裡 `Atype: the main model answered`／`Atype: the fallback model answered` 那一行。Apple Intelligence 不能當備援。數字與理由見 [ADR 0003](../../docs/adr/0003-llm-fallback.md)。
+
 ## 換 App 圖示
 
 圖示用你自己 CLIProxyAPI 的 GPT 生圖產生，風格對齊你其他 App（LogScope 的松鼠、Tako 的章魚、Omi Ear 的蝙蝠）。
@@ -119,6 +129,7 @@ bun run app:install
 | `command_timeout_ms`       | `12000`                          | AI 指令快捷鍵的時間預算                                                   |
 | `style_rotation`           | `["atype_smart", "atype_email"]` | Shift + F2 依序輪流的提示詞 id，最多 5 個（在「後處理」頁編輯）           |
 | `live_preview`             | `true`                           | 「即時」浮窗對不支援串流的模型顯示即時預覽（開關在「進階」）              |
+| `llm_fallback`             | `null`                           | 備援的供應商與模型，`null` = 關（在「後處理」頁編輯）                     |
 | `defaults_version`         | —                                | App 自己管理，不用改                                                      |
 | `shared_command_prompt_id` | `null`                           | 與 iPhone 共用的 AI 指令提示詞，App 自己管理，不用改                      |
 
@@ -137,10 +148,11 @@ bun run app:install
 | `defaults.rs`     | 一次性把 Atype 的偏好套到既有設定（後處理開、繁體、歷史 300 筆）                                                                                                                                                                                                         |
 | `style.rs`        | Shift + F2 輪播 AI 風格：下一個風格、跳過已刪的提示詞、小標籤與選單列清單                                                                                                                                                                                                |
 | `app_style.rs`    | 每個 App 記住 AI 風格：只讀前景 App 的 bundle id，記在 `atype.json`                                                                                                                                                                                                      |
+| `fallback.rs`     | AI 整理的備援：主要模型失敗時改用第二個模型，分配時間預算，失敗後冷卻 60 秒 |
 | `update.rs`       | App 內更新：打開後與每天檢查 GitHub release 的 `latest.json`，錄音與轉錄結束後才跳「立即更新／稍後」，下載、驗證簽章、換掉 App 後重新啟動                                                                                                                                |
 | `mod.rs`          | 中文模型清單與推薦順序、主熱鍵是否走 LLM                                                                                                                                                                                                                                 |
 
-掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽、`lib.rs` 的初始化、`--polish` 指令、更新外掛與選單的「檢查更新...」、`settings.rs` 的預設值。
+掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算、備援與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽、`lib.rs` 的初始化、`--polish` 指令、更新外掛與選單的「檢查更新...」、`settings.rs` 的預設值。
 
 相對 Handy 移除的：24 個介面語言（只留英文與繁中）、Windows / Linux 打包、Handy 的更新畫面（改成 `update.rs` 的原生提示，更新來源是本專案的 GitHub release）、新版本說明彈窗、捐款按鈕、上游 CI 與開發文件。不定期跟上游同步，需要時挑單一修正搬過來。
 
