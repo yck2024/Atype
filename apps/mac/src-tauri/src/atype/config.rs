@@ -26,7 +26,8 @@ pub struct AtypeConfig {
     /// punctuation, pangu spacing) on every result.
     pub zh_post_enabled: bool,
     /// Time budget for the LLM. When it is exceeded the deterministic result
-    /// of the raw transcription is pasted instead of waiting.
+    /// of the raw transcription is pasted instead of waiting. A fallback model
+    /// changes this (see `atype::fallback`).
     pub llm_timeout_ms: u64,
     /// The main hotkey also runs the LLM cleanup (adds 1-2 s). Off by default:
     /// the main hotkey pastes the local result at once and the command

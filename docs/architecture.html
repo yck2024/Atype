@@ -138,7 +138,7 @@ a:focus-visible, .chip:focus-visible { outline: 2px solid var(--leaf-deep); outl
     <div class="pipe" aria-label="管線">
       <div class="stage"><span class="n">1</span><b>開始</b><span>Mac：按住主熱鍵<br>iPhone：鍵盤上的麥克風</span></div>
       <div class="stage"><span class="n">2</span><b>本機辨識</b><span>Mac：SenseVoice Small<br>iPhone：Apple SpeechTranscriber（zh_TW）</span></div>
-      <div class="stage net"><span class="n">3 · 唯一上網的一步</span><b>LLM 整理</b><span>Gemini 3.1 Flash-Lite，去贅詞、處理改口。超過 2.5 秒就跳過</span></div>
+      <div class="stage net"><span class="n">3 · 唯一上網的一步</span><b>LLM 整理</b><span>Gemini 3.1 Flash-Lite，去贅詞、處理改口。超過 2.5 秒就跳過（Mac 可<a href="adr/0003-llm-fallback.md">設備援</a>）</span></div>
       <div class="stage"><span class="n">4</span><b>中文層</b><span>保證繁體、全形標點、中英之間有空格</span></div>
       <div class="stage"><span class="n">5</span><b>放進去</b><span>Mac：貼到目前的 App<br>iPhone：鍵盤直接插到游標處</span></div>
       <div class="stage"><span class="n">6</span><b>第二大腦</b><span>Mac 從歷史紀錄另行寫入<br>兩台共用 iCloud 雲碟</span></div>

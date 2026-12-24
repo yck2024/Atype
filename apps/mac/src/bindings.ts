@@ -1178,7 +1178,8 @@ export type AtypeConfig = {
 zh_post_enabled: boolean; 
 /**
  * Time budget for the LLM. When it is exceeded the deterministic result
- * of the raw transcription is pasted instead of waiting.
+ * of the raw transcription is pasted instead of waiting. A fallback model
+ * changes this (see `atype::fallback`).
  */
 llm_timeout_ms: number; 
 /**

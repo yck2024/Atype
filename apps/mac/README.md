@@ -148,11 +148,11 @@ bun run app:install
 | `defaults.rs`     | 一次性把 Atype 的偏好套到既有設定（後處理開、繁體、歷史 300 筆）                                                                                                                                                                                                         |
 | `style.rs`        | Shift + F2 輪播 AI 風格：下一個風格、跳過已刪的提示詞、小標籤與選單列清單                                                                                                                                                                                                |
 | `app_style.rs`    | 每個 App 記住 AI 風格：只讀前景 App 的 bundle id，記在 `atype.json`                                                                                                                                                                                                      |
-| `fallback.rs`     | AI 整理的備援：主要模型失敗時改用第二個模型，決定兩次嘗試各有多少時間 |
+| `fallback.rs`     | AI 整理的備援：主要模型失敗時改用第二個模型，決定兩次嘗試各有多少時間                                                                                                                                                                                                    |
 | `update.rs`       | App 內更新：打開後與每天檢查 GitHub release 的 `latest.json`，錄音與轉錄結束後才跳「立即更新／稍後」，下載、驗證簽章、換掉 App 後重新啟動                                                                                                                                |
 | `mod.rs`          | 中文模型清單與推薦順序、主熱鍵是否走 LLM                                                                                                                                                                                                                                 |
 
-掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算、備援與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽、`lib.rs` 的初始化、`--polish` 指令、更新外掛與選單的「檢查更新...」、`settings.rs` 的預設值。
+掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算、備援與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽、`llm_client.rs` 的連線時限、`lib.rs` 的初始化、`--polish` 指令、更新外掛與選單的「檢查更新...」、`settings.rs` 的預設值。
 
 相對 Handy 移除的：24 個介面語言（只留英文與繁中）、Windows / Linux 打包、Handy 的更新畫面（改成 `update.rs` 的原生提示，更新來源是本專案的 GitHub release）、新版本說明彈窗、捐款按鈕、上游 CI 與開發文件。不定期跟上游同步，需要時挑單一修正搬過來。
 
