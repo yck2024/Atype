@@ -596,6 +596,13 @@
           "refreshModels": "Refresh models"
         }
       },
+      "fallback": {
+        "title": "Fallback",
+        "none": "None",
+        "description": "Used when the model above fails or is too slow. It uses the address and key saved for its provider.",
+        "model": "Fallback model",
+        "modelDescription": "The fallback stays off until a model is picked."
+      },
       "prompts": {
         "title": "Prompt",
         "selectedPrompt": {

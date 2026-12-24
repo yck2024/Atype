@@ -596,6 +596,13 @@
           "refreshModels": "重新整理模型"
         }
       },
+      "fallback": {
+        "title": "備援",
+        "none": "無",
+        "description": "上面的模型失敗或太慢時改用這個，網址與金鑰用該供應商已存的設定。",
+        "model": "備援模型",
+        "modelDescription": "選好模型後備援才會生效。"
+      },
       "prompts": {
         "title": "提示詞",
         "selectedPrompt": {
