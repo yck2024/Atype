@@ -5,8 +5,9 @@
 //! [`MAIN_SHARE_PERCENT`] of the call's time budget but never more than
 //! [`MAX_MAIN_WAIT`], the fallback the whole budget. When the main model is
 //! down ([`Failure::Down`]) and the fallback answers, the order is reversed
-//! ([`Order`]): the fallback is asked first until the user switches back, the app restarts or
-//! the day changes. The user is told once, and every session's card shows it.
+//! ([`Order`]): the fallback is asked first until the user switches back, the
+//! app restarts or the day changes. The user is told once, and the card of
+//! every session that uses the LLM shows it.
 //! Without a fallback, the call is the same single attempt as ever. See
 //! `docs/adr/0003-llm-fallback.md`.
 
