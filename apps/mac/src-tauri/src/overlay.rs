@@ -485,12 +485,29 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
             .build()
         {
             Ok(panel) => {
+                keep_clicks_from_activating(panel.as_panel());
                 panel.hide();
             }
             Err(e) => {
                 log::error!("Failed to create recording overlay panel: {}", e);
             }
         }
+    }
+}
+
+/// Atype: a click on the panel (cancel, 「改回主要模型」) must leave the app
+/// being typed in active. AppKit ignores the non-activating style mask when it
+/// is set after the window was created, as the builder above does, so set the
+/// window server's flag directly.
+#[cfg(target_os = "macos")]
+fn keep_clicks_from_activating(panel: &objc2_app_kit::NSPanel) {
+    use objc2::{msg_send, sel};
+    use objc2_foundation::NSObjectProtocol;
+    if panel.respondsToSelector(sel!(_setPreventsActivation:)) {
+        // SAFETY: an AppKit method on NSPanel taking a BOOL, on the main thread.
+        let _: () = unsafe { msg_send![panel, _setPreventsActivation: true] };
+    } else {
+        log::warn!("Overlay clicks may activate Atype on this macOS version");
     }
 }
 
