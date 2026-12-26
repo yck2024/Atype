@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshCcw } from "lucide-react";
 import { toast } from "sonner";
+import { listen } from "@tauri-apps/api/event";
 import { commands, type LlmFallback } from "@/bindings";
 import { useSettings } from "../../../hooks/useSettings";
+import { Button } from "../../ui/Button";
 import { ResetButton } from "../../ui/ResetButton";
 import { SettingContainer } from "../../ui/SettingContainer";
 import { ModelSelect } from "../PostProcessingSettingsApi/ModelSelect";
@@ -28,6 +30,29 @@ export const LlmFallbackRows: React.FC = () => {
   // `undefined` until loaded.
   const [fallback, setFallback] = useState<LlmFallback | null>();
   const [saving, setSaving] = useState(false);
+  // The fallback model while it is asked before the main one.
+  const [inUse, setInUse] = useState<string | null>(null);
+  const mainProvider = settings?.post_process_provider_id;
+  const mainModel = settings?.post_process_models?.[mainProvider ?? ""];
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () =>
+      void commands.getLlmOrder().then((model) => {
+        if (active) setInUse(model);
+      });
+    refresh();
+    // It ends with the day, so look again when the window comes back.
+    window.addEventListener("focus", refresh);
+    const unlisten = listen<string | null>("atype-llm-order", (event) =>
+      setInUse(event.payload ?? null),
+    );
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refresh);
+      void unlisten.then((stop) => stop());
+    };
+  }, [mainProvider, mainModel]);
 
   useEffect(() => {
     let active = true;
@@ -121,6 +146,25 @@ export const LlmFallbackRows: React.FC = () => {
           disabled={saving}
         />
       </SettingContainer>
+
+      {inUse && (
+        <SettingContainer
+          title={t("settings.postProcessing.fallback.inUse")}
+          description={t("settings.postProcessing.fallback.inUseDescription", {
+            model: inUse,
+          })}
+          descriptionMode="inline"
+          layout="horizontal"
+          grouped={true}
+        >
+          <Button
+            variant="secondary"
+            onClick={() => void commands.switchToMainLlm()}
+          >
+            {t("overlay.llm.useMain")}
+          </Button>
+        </SettingContainer>
+      )}
 
       {fallback && (
         <SettingContainer

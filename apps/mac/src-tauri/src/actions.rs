@@ -18,6 +18,7 @@ use log::{debug, error, warn};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::Manager;
@@ -119,13 +120,23 @@ fn should_use_streaming_overlay(style: OverlayStyle, is_streaming: bool) -> bool
     style == OverlayStyle::Live && is_streaming
 }
 
+/// A CLI Proxy address outside this Mac and the private network is only
+/// called with a key.
+pub(crate) fn proxy_needs_key(provider_id: &str, base_url: &str, api_key: &str) -> bool {
+    provider_id == crate::settings::CLIPROXY_PROVIDER_ID
+        && api_key.trim().is_empty()
+        && !crate::settings::is_lan_url(base_url)
+}
+
 /// One LLM rewrite with the selected provider, model and prompt. `None` when
 /// it is not set up, fails or has no answer. `connect_timeout` bounds the
-/// connection step only; the caller bounds the whole call.
+/// connection step only; the caller bounds the whole call. `key_refused` is
+/// set when the server rejects the API key.
 pub(crate) async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
     connect_timeout: Option<Duration>,
+    key_refused: Option<&AtomicBool>,
 ) -> Option<String> {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
@@ -193,10 +204,7 @@ pub(crate) async fn post_process_transcription(
         .cloned()
         .unwrap_or_default();
 
-    if provider.id == crate::settings::CLIPROXY_PROVIDER_ID
-        && api_key.trim().is_empty()
-        && !crate::settings::is_lan_url(&provider.base_url)
-    {
+    if proxy_needs_key(&provider.id, &provider.base_url, &api_key) {
         warn!("CLI Proxy URL is outside localhost/private LAN and has no API key; skipping LLM post-processing");
         return None;
     }
@@ -207,6 +215,7 @@ pub(crate) async fn post_process_transcription(
     let options = crate::llm_client::ChatOptions {
         disable_reasoning: matches!(provider.id.as_str(), "custom" | "openrouter"),
         connect_timeout,
+        key_refused,
     };
 
     if provider.supports_structured_output {
@@ -398,9 +407,17 @@ pub(crate) async fn process_transcription_output(
         && !crate::atype::skip_llm_for_short(&settings, &atype_cfg, command, &final_text);
     if post_process {
         let budget = std::time::Duration::from_millis(llm_timeout_ms.max(1));
-        // Atype: the selected model, then the fallback model when one is set.
-        let outcome =
-            crate::atype::fallback::rewrite(&settings, &atype_cfg, &final_text, budget).await;
+        // Atype: the selected model and, when one is set, the fallback model.
+        let outcome = crate::atype::fallback::rewrite(
+            &crate::atype::fallback::ORDER,
+            &settings,
+            &atype_cfg,
+            &final_text,
+            budget,
+            crate::atype::fallback::today(),
+        )
+        .await;
+        crate::atype::fallback::publish(app);
         if let Some(processed_text) = outcome {
             post_processed_text = Some(processed_text.clone());
             final_text = processed_text;
@@ -849,7 +866,8 @@ impl ShortcutAction for TranscribeAction {
                                             let _ = ah_clone.emit("paste-error", ());
                                         }
                                     }
-                                    utils::hide_recording_overlay(&ah_clone);
+                                    // Atype: a notice about the fallback, else hide.
+                                    crate::atype::fallback::finish_overlay(&ah_clone);
                                     set_tray_state(&ah_clone, TrayIconState::Idle);
                                 })
                                 .unwrap_or_else(|e| {

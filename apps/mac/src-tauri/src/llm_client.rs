@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::error::Error as StdError;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -175,12 +176,34 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
 
 /// Per-call choices for a chat completion request.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ChatOptions {
+pub struct ChatOptions<'a> {
     /// Ask the endpoint to skip reasoning/thinking.
     pub disable_reasoning: bool,
     /// Give up on connecting (DNS, TCP and TLS) after this long. `None` = no
     /// limit of its own.
     pub connect_timeout: Option<Duration>,
+    /// Set when a failed response says the API key is missing or refused.
+    pub key_refused: Option<&'a AtomicBool>,
+}
+
+/// Whether a failed response says the API key is the problem. 403 alone does
+/// not count: an endpoint that only serves some networks answers it from
+/// outside them, with a good key.
+fn refuses_key(
+    provider: &PostProcessProvider,
+    api_key: &str,
+    status: reqwest::StatusCode,
+    body: &str,
+) -> bool {
+    // Gemini answers 400 to a bad key.
+    let named = status.as_u16() == 400
+        && (body.contains("API_KEY_INVALID") || body.contains("API key not valid"));
+    // Every public provider but a custom one wants a key.
+    let missing = status.is_client_error()
+        && api_key.trim().is_empty()
+        && provider.id != "custom"
+        && !crate::settings::is_lan_url(&provider.base_url);
+    status.as_u16() == 401 || named || missing
 }
 
 /// Create an HTTP client with provider-specific headers
@@ -346,7 +369,7 @@ pub async fn send_chat_completion(
     api_key: String,
     model: &str,
     prompt: String,
-    options: ChatOptions,
+    options: ChatOptions<'_>,
 ) -> Result<Option<String>, String> {
     send_chat_completion_with_schema(provider, api_key, model, prompt, None, None, options).await
 }
@@ -368,7 +391,7 @@ pub async fn send_chat_completion_with_schema(
     user_content: String,
     system_prompt: Option<String>,
     json_schema: Option<Value>,
-    options: ChatOptions,
+    options: ChatOptions<'_>,
 ) -> Result<Option<String>, String> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
@@ -480,6 +503,11 @@ pub async fn send_chat_completion_with_schema(
             .text()
             .await
             .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e));
+        if let Some(flag) = options.key_refused {
+            if refuses_key(provider, &api_key, status, &error_text) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
         return Err(format!(
             "API request failed with status {}: {}",
             status,
@@ -697,6 +725,25 @@ mod tests {
         assert!(details.contains(&format!("url: {base_url}/private")));
         assert!(!details.contains("SECRET_QUERY_TOKEN"));
         assert!(!details.contains("#private"));
+    }
+
+    #[test]
+    fn a_missing_or_refused_key_is_recognised() {
+        use reqwest::StatusCode as S;
+        let gemini = provider("gemini", "https://generativelanguage.example/v1beta/openai");
+        let custom = provider("custom", "https://gateway.example/v1");
+        let local = provider("cliproxy", "http://127.0.0.1:8317/v1");
+        let bad = r#"{"error":{"message":"API key not valid."}}"#;
+        assert!(refuses_key(&local, "k", S::UNAUTHORIZED, ""));
+        assert!(refuses_key(&gemini, "k", S::BAD_REQUEST, bad));
+        assert!(refuses_key(&gemini, "", S::BAD_REQUEST, ""));
+        assert!(refuses_key(&gemini, " ", S::FORBIDDEN, ""));
+        // Down, not the key.
+        assert!(!refuses_key(&gemini, "k", S::BAD_REQUEST, "unknown model"));
+        assert!(!refuses_key(&gemini, "", S::BAD_GATEWAY, ""));
+        assert!(!refuses_key(&custom, "", S::FORBIDDEN, ""));
+        assert!(!refuses_key(&custom, "k", S::FORBIDDEN, ""));
+        assert!(!refuses_key(&local, "", S::NOT_FOUND, ""));
     }
 
     #[test]

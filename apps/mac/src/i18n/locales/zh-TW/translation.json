@@ -287,12 +287,12 @@
         },
         "timeout": {
           "label": "LLM 時間預算",
-          "description": "AI 超過這個時間就直接貼上排版後的原文；用到備援時最久約等 1.6 倍",
+          "description": "AI 超過這個時間就直接貼上排版後的原文；設了備援時最多再多等 4 秒",
           "value": "{{seconds}} 秒"
         },
         "commandTimeout": {
           "label": "AI 指令時間預算",
-          "description": "寫信、會議記錄需要較久；超過時間就貼上排版後的原文；用到備援時最久約等 1.6 倍"
+          "description": "寫信、會議記錄需要較久；超過時間就貼上排版後的原文；設了備援時最多再多等 4 秒"
         },
         "zhPost": {
           "label": "中文排版（繁體、全形標點、中英空格）",
@@ -599,9 +599,11 @@
       "fallback": {
         "title": "備援",
         "none": "無",
-        "description": "上面的模型失敗或太慢時改用這個，網址與金鑰用該供應商已存的設定。",
+        "description": "上面的模型失敗或太慢時改用這個，之後先問它，直到你改回、重開或隔天。網址與金鑰沿用該供應商的設定。",
         "model": "備援模型",
-        "modelDescription": "選好模型後備援才會生效。"
+        "modelDescription": "選好模型後備援才會生效。",
+        "inUse": "目前先用備援",
+        "inUseDescription": "主要模型沒有回應，所以先問 {{model}}。重開 App 或隔天會自動改回。"
       },
       "prompts": {
         "title": "提示詞",
@@ -875,7 +877,14 @@
     "styleCount": "（{{position}}/{{total}}）",
     "loadingModel": "載入語音模型中…",
     "modelReady": "就緒",
-    "modelFailed": "語音模型載入失敗"
+    "modelFailed": "語音模型載入失敗",
+    "llm": {
+      "switched": "主要模型沒有回應，改用備援",
+      "mark": "備援：{{model}}",
+      "useMain": "改回主要模型",
+      "key": "主要模型的 API 金鑰沒填或被拒絕",
+      "keyHint": "請到「後處理」檢查金鑰"
+    }
   },
   "whatsNew": {
     "title": "Atype v{{version}} 新功能"

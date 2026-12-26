@@ -59,10 +59,15 @@ const OVERLAY_STREAM_HEIGHT: f64 = 120.0;
 
 /// Overlay window size (logical) for a given UI state.
 fn overlay_dimensions(state: &str) -> (f64, f64) {
+    // Atype: the fallback notice, and room for the fallback mark.
+    if state == "llm_notice" {
+        return (OVERLAY_STREAM_WIDTH, LLM_NOTICE_HEIGHT);
+    }
+    let mark = crate::atype::fallback::mark_height(state);
     if state == "streaming" {
-        (OVERLAY_STREAM_WIDTH, OVERLAY_STREAM_HEIGHT)
+        (OVERLAY_STREAM_WIDTH, OVERLAY_STREAM_HEIGHT + mark)
     } else {
-        (OVERLAY_WIDTH, OVERLAY_HEIGHT)
+        (OVERLAY_WIDTH, OVERLAY_HEIGHT + mark)
     }
 }
 
@@ -690,6 +695,44 @@ pub fn show_briefly(app_handle: &AppHandle, state: &str, ms: u64) {
             }
         });
     });
+}
+
+/// Atype: window height and time on screen of the fallback notice.
+const LLM_NOTICE_HEIGHT: f64 = 100.0;
+const LLM_NOTICE_MS: u64 = 6000;
+/// The show generation of the last notice, to tell whether it is still up.
+static LLM_NOTICE_SHOWN: AtomicU64 = AtomicU64::new(0);
+
+/// Atype: say that the fallback model took over, or that the main model's key
+/// is bad, then hide unless a session showed the overlay in the meantime.
+pub fn show_llm_notice(app_handle: &AppHandle, notice: &crate::atype::fallback::Notice) {
+    if settings::get_settings(app_handle).overlay_style == OverlayStyle::None {
+        return;
+    }
+    let handle = app_handle.clone();
+    let notice = notice.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        if let Some(overlay_window) = handle.get_webview_window("recording_overlay") {
+            let _ = overlay_window.emit("atype-llm-notice", &notice);
+        }
+        show_overlay_state_on_main(&handle, "llm_notice");
+        let shown = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
+        LLM_NOTICE_SHOWN.store(shown, Ordering::SeqCst);
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(LLM_NOTICE_MS));
+            if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) == shown {
+                hide_recording_overlay(&handle);
+            }
+        });
+    });
+}
+
+/// Atype: hide the notice at once, if it is what the window shows.
+pub fn dismiss_llm_notice(app_handle: &AppHandle) {
+    if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) == LLM_NOTICE_SHOWN.load(Ordering::SeqCst) {
+        hide_recording_overlay(app_handle);
+    }
 }
 
 /// Shows the transcribing overlay window

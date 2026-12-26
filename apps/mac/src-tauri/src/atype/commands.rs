@@ -260,7 +260,23 @@ pub fn set_llm_fallback(
         .map(|f| f.checked(&crate::settings::get_settings(&app)))
         .transpose()?;
     config::update(&app, |cfg| cfg.llm_fallback = fallback.clone())?;
+    // A new choice starts with the main model first.
+    super::fallback::switch_to_main(&app);
     Ok(fallback)
+}
+
+/// The fallback model while it is asked before the main one, else `None`.
+#[tauri::command]
+#[specta::specta]
+pub fn get_llm_order(app: AppHandle) -> Option<String> {
+    super::fallback::model_in_use(&app)
+}
+
+/// Ask the main model first again (floating window and settings page).
+#[tauri::command]
+#[specta::specta]
+pub fn switch_to_main_llm(app: AppHandle) {
+    super::fallback::switch_to_main(&app);
 }
 
 /// Open the second-brain folder in Finder, creating it first if needed.

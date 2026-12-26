@@ -1027,6 +1027,18 @@ async setLlmFallback(fallback: LlmFallback | null) : Promise<Result<LlmFallback 
 }
 },
 /**
+ * The fallback model while it is asked before the main one, else `None`.
+ */
+async getLlmOrder() : Promise<string | null> {
+    return await TAURI_INVOKE("get_llm_order");
+},
+/**
+ * Ask the main model first again (floating window and settings page).
+ */
+async switchToMainLlm() : Promise<void> {
+    await TAURI_INVOKE("switch_to_main_llm");
+},
+/**
  * Run the dictionary, the filler rules and the deterministic Chinese layer
  * on `text` (the "試試看" box), the same local steps a dictation gets
  * without the LLM.

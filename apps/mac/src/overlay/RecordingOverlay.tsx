@@ -19,6 +19,8 @@ type OverlayState =
   | "processing"
   // Atype: the Shift+F2 AI style badge (shown for ~1.5 s while idle).
   | "style"
+  // Atype: the fallback model took over, or the main model's key is bad.
+  | "llm_notice"
   // Atype: a press that found no speech model loaded waits for it.
   | "model_loading"
   | "model_ready"
@@ -31,6 +33,9 @@ interface AiStyle {
   position: number;
   total: number;
 }
+
+/** Atype: `atype::fallback::Notice`. */
+type LlmNotice = { kind: "switched"; model: string } | { kind: "key" };
 
 // Number of reactive bars in the waveform (the simple, smoothed style shared by
 // every overlay form). Mic levels arrive as 16 FFT buckets; we take the first N.
@@ -49,6 +54,10 @@ const RecordingOverlay: React.FC = () => {
   // Atype: bumped by a Shift+F2 press while an F2 session records; the
   // control row shows the style badge until it is cleared (0).
   const [styleStep, setStyleStep] = useState(0);
+  // Atype: the fallback model, while it is asked first and this session uses
+  // the LLM; and what the notice says.
+  const [llmMark, setLlmMark] = useState<string | null>(null);
+  const [llmNotice, setLlmNotice] = useState<LlmNotice | null>(null);
   const styleStepTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // `Stream::play()` returning does not mean hardware callbacks are flowing.
   // Stay visually in an arming state until the backend processes the first
@@ -128,6 +137,16 @@ const RecordingOverlay: React.FC = () => {
         (event) => setAiStyle(event.payload ?? null),
       );
 
+      const unlistenLlmMark = await listen<string | null>(
+        "atype-llm-mark",
+        (event) => setLlmMark(event.payload ?? null),
+      );
+
+      const unlistenLlmNotice = await listen<LlmNotice>(
+        "atype-llm-notice",
+        (event) => setLlmNotice(event.payload),
+      );
+
       const unlistenStyleStep = await listen<number>(
         "atype-style-step",
         (event) => {
@@ -177,6 +196,8 @@ const RecordingOverlay: React.FC = () => {
         unlistenMode();
         unlistenStyle();
         unlistenStyleStep();
+        unlistenLlmMark();
+        unlistenLlmNotice();
         unlistenHide();
         unlistenReady();
         unlistenLevel();
@@ -330,6 +351,65 @@ const RecordingOverlay: React.FC = () => {
     </div>
   );
 
+  // Atype: one click asks the main model first again. The overlay panel never
+  // takes the focus, and the recording goes on.
+  const useMainButton = (
+    <button
+      className="sllm-btn"
+      onClick={() => void commands.switchToMainLlm()}
+    >
+      {t("overlay.llm.useMain")}
+    </button>
+  );
+  // Atype: the card, plus a quiet chip while the fallback is asked first.
+  const withMark = (card: React.ReactNode) => (
+    <div className="sllm-stack">
+      {card}
+      {llmMark && (
+        <div className="sllm-chip" role="status">
+          <span className="sllm-model">
+            {t("overlay.llm.mark", { model: llmMark })}
+          </span>
+          {useMainButton}
+        </div>
+      )}
+    </div>
+  );
+
+  // ---- Atype: the notice after a dictation ----
+  if (state === "llm_notice") {
+    return (
+      <div
+        dir={direction}
+        className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
+      >
+        {llmNotice && (
+          <div className="scard sllm-notice" role="alert">
+            <span className="sllm-title">
+              {t(
+                llmNotice.kind === "key"
+                  ? "overlay.llm.key"
+                  : "overlay.llm.switched",
+              )}
+            </span>
+            <div className="sllm-row">
+              {llmNotice.kind === "key" ? (
+                <span className="sllm-model">{t("overlay.llm.keyHint")}</span>
+              ) : (
+                <>
+                  <span className="sllm-model">
+                    {t("overlay.llm.mark", { model: llmNotice.model })}
+                  </span>
+                  {useMainButton}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // ---- Live overlay: a pill that sculpts open into a panel ----
   if (state === "streaming") {
     const hasText =
@@ -344,41 +424,47 @@ const RecordingOverlay: React.FC = () => {
 
     return (
       <div dir={direction} className={`ov-stage ${position}`}>
-        <div
-          key={session}
-          className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${
-            commandMode || (working && workKind === "polishing") ? "ai" : ""
-          } ${commandMode && aiStyle && !working ? "styled" : ""} ${
-            isVisible ? "" : "leaving"
-          }`}
-        >
-          <div className="stext">
-            <div className="stext-clip">
-              <div
-                className={`stext-cap ${overflowing ? "overflowing" : ""}`}
-                ref={capRef}
-                onScroll={handleStreamScroll}
-              >
-                <p>
-                  <span className="committed">{streamText.committed}</span>
-                  <span className="tentative">{streamText.tentative}</span>
-                  {/* Drop the blinking caret once finalizing — it's no longer
+        {withMark(
+          <div
+            key={session}
+            className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${
+              commandMode || (working && workKind === "polishing") ? "ai" : ""
+            } ${commandMode && aiStyle && !working ? "styled" : ""} ${
+              isVisible ? "" : "leaving"
+            }`}
+          >
+            <div className="stext">
+              <div className="stext-clip">
+                <div
+                  className={`stext-cap ${overflowing ? "overflowing" : ""}`}
+                  ref={capRef}
+                  onScroll={handleStreamScroll}
+                >
+                  <p>
+                    <span className="committed">{streamText.committed}</span>
+                    <span className="tentative">{streamText.tentative}</span>
+                    {/* Drop the blinking caret once finalizing — it's no longer
                       capturing, and a static spinner conveys the work. */}
-                  {!working && <span className="scaret" />}
-                </p>
+                    {!working && <span className="scaret" />}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
-          {working
-            ? workingRow(
-                workKind === "polishing"
-                  ? t(commandMode ? "overlay.composing" : "overlay.processing")
-                  : t("overlay.transcribing"),
-                true,
-                workKind === "polishing",
-              )
-            : listeningRow(open, true)}
-        </div>
+            {working
+              ? workingRow(
+                  workKind === "polishing"
+                    ? t(
+                        commandMode
+                          ? "overlay.composing"
+                          : "overlay.processing",
+                      )
+                    : t("overlay.transcribing"),
+                  true,
+                  workKind === "polishing",
+                )
+              : listeningRow(open, true)}
+          </div>,
+        )}
       </div>
     );
   }
@@ -470,15 +556,17 @@ const RecordingOverlay: React.FC = () => {
       dir={direction}
       className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
     >
-      <div
-        className={`scard compact ${working && isVisible ? "cworking" : ""} ${
-          commandMode || state === "processing" ? "ai" : ""
-        } ${commandMode && aiStyle && !working ? "styled" : ""}`}
-      >
-        {working
-          ? workingRow(workLabel, true, state === "processing")
-          : listeningRow(false, true)}
-      </div>
+      {withMark(
+        <div
+          className={`scard compact ${working && isVisible ? "cworking" : ""} ${
+            commandMode || state === "processing" ? "ai" : ""
+          } ${commandMode && aiStyle && !working ? "styled" : ""}`}
+        >
+          {working
+            ? workingRow(workLabel, true, state === "processing")
+            : listeningRow(false, true)}
+        </div>,
+      )}
     </div>
   );
 };
