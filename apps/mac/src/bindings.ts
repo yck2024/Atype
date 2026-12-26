@@ -1004,6 +1004,35 @@ async setLivePreview(enabled: boolean) : Promise<Result<boolean, string>> {
 }
 },
 /**
+ * The fallback for the LLM step; `None` when it is off.
+ */
+async getLlmFallback() : Promise<Result<LlmFallback | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_llm_fallback") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Save the fallback for the LLM step (`None` turns it off). It stays unused
+ * until its model is filled in.
+ */
+async setLlmFallback(fallback: LlmFallback | null) : Promise<Result<LlmFallback | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_fallback", { fallback }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Ask the main model first again (floating window).
+ */
+async switchToMainLlm() : Promise<void> {
+    await TAURI_INVOKE("switch_to_main_llm");
+},
+/**
  * Run the dictionary, the filler rules and the deterministic Chinese layer
  * on `text` (the "試試看" box), the same local steps a dictation gets
  * without the LLM.
@@ -1155,7 +1184,8 @@ export type AtypeConfig = {
 zh_post_enabled: boolean; 
 /**
  * Time budget for the LLM. When it is exceeded the deterministic result
- * of the raw transcription is pasted instead of waiting.
+ * of the raw transcription is pasted instead of waiting. A fallback model
+ * changes this (see `atype::fallback`).
  */
 llm_timeout_ms: number; 
 /**
@@ -1234,7 +1264,13 @@ app_style_memory: boolean;
 /**
  * The remembered styles, most recent first. Managed by the app.
  */
-app_styles: AppStyle[] }
+app_styles: AppStyle[]; 
+/**
+ * Second provider and model for the LLM step, tried when the selected
+ * one fails (see `atype::fallback`). `None` = off. Mac only. Edited with
+ * `set_llm_fallback`, not `set_atype_config`.
+ */
+llm_fallback: LlmFallback | null }
 /**
  * [`AtypeConfig`] plus the folder the second brain actually writes to.
  */
@@ -1304,6 +1340,11 @@ export type KeyboardDiagnosticReport = { secure_input_enabled: boolean; culprit_
 key_down: number; key_up: number; flags_changed: number; mouse: number; duration_ms: number }
 export type KeyboardImplementation = "tauri" | "handy_keys"
 export type LLMPrompt = { id: string; name: string; prompt: string }
+/**
+ * The fallback in `atype.json`. The address and key are the ones stored for
+ * that provider; it may be the main provider with another model.
+ */
+export type LlmFallback = { provider_id: string; model: string }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
 /**
  * What a merge added.

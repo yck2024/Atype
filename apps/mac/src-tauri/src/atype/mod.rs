@@ -24,6 +24,11 @@
 //! - Dictation output in `actions::TranscribeAction::stop` and tray copy →
 //!   [`zh_post::join_japanese`]
 //! - Model loading and the first press without a model → [`model_gate`]
+//! - `actions::process_transcription_output` → [`fallback::rewrite`] (a second
+//!   model when the selected one fails)
+//! - Paste in `actions::TranscribeAction::stop` → [`fallback::finish_overlay`]
+//!   (the notice that the fallback took over)
+//! - `overlay.rs` window sizes → [`fallback::mark_height`]
 //! - `lib.rs` `run` → [`log_panics`] (a panic reaches the log file)
 
 pub mod app_style;
@@ -32,6 +37,7 @@ pub mod commands;
 pub mod config;
 pub mod defaults;
 pub mod dictionary;
+pub mod fallback;
 pub mod hotkey;
 pub mod japanese;
 pub mod live_preview;
@@ -376,6 +382,7 @@ pub fn begin_session(app: &AppHandle, command: bool) {
     }
     let style = style::current(app);
     session().begin(style.as_ref().map(|s| s.id.clone()), command, front_app);
+    fallback::mark_session(app, command || main_hotkey_polishes(app));
     use tauri::Emitter;
     let _ = app.emit("atype-style", style);
     let _ = app.emit("atype-command-mode", command);
@@ -393,6 +400,7 @@ pub fn upgrade_to_command(pressed: &str, recording: &str) -> bool {
     session().open_for_command();
     if let Some(app) = APP.get() {
         use tauri::Emitter;
+        fallback::mark_session(app, true);
         let _ = app.emit("atype-command-mode", true);
     }
     true
