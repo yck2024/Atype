@@ -3,9 +3,9 @@
 //!
 //! With a fallback set, each model has its own limit: the main one
 //! [`MAIN_SHARE_PERCENT`] of the call's time budget but never more than
-//! [`MAX_MAIN_WAIT`], the fallback the whole budget. When the main model
-//! fails and the fallback answers, the order is reversed ([`Order`]): the
-//! fallback is asked first until the user switches back, the app restarts or
+//! [`MAX_MAIN_WAIT`], the fallback the whole budget. When the main model is
+//! down ([`Failure::Down`]) and the fallback answers, the order is reversed
+//! ([`Order`]): the fallback is asked first until the user switches back, the app restarts or
 //! the day changes. The user is told once, and every session's card shows it.
 //! Without a fallback, the call is the same single attempt as ever. See
 //! `docs/adr/0003-llm-fallback.md`.
@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::time::error::Elapsed;
 
 /// Share of the time budget the main model may use when a fallback is set.
 const MAIN_SHARE_PERCENT: u32 = 60;
@@ -97,16 +98,6 @@ impl MainModel {
     }
 }
 
-/// What the floating window tells the user after a dictation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Notice {
-    /// The main model did not answer; `model` goes first from now on.
-    Switched { model: String },
-    /// The main model's API key is missing or refused.
-    Key,
-}
-
 #[derive(Debug)]
 struct Reversed {
     day: NaiveDate,
@@ -117,8 +108,8 @@ struct Reversed {
 struct State {
     /// Set while the fallback is asked first.
     reversed: Option<Reversed>,
-    /// Not shown yet.
-    notice: Option<Notice>,
+    /// The fallback model that took over, not shown yet.
+    notice: Option<String>,
 }
 
 /// Which model is asked first. Held in memory only, so a restart starts with
@@ -177,17 +168,11 @@ impl Order {
             day: today,
             main: MainModel::of(settings),
         });
-        state.notice = Some(Notice::Switched {
-            model: MainModel::of(fallback).model,
-        });
+        state.notice = Some(MainModel::of(fallback).model);
     }
 
-    fn report_key(&self) {
-        self.state().notice = Some(Notice::Key);
-    }
-
-    /// The notice waiting to be shown, once.
-    pub fn take_notice(&self) -> Option<Notice> {
+    /// The model to announce as the one that took over, once.
+    pub fn take_notice(&self) -> Option<String> {
         self.state().notice.take()
     }
 }
@@ -210,7 +195,7 @@ pub async fn rewrite(
 ) -> Option<String> {
     let Some(fallback) = cfg.llm_fallback.as_ref().and_then(|f| f.select(settings)) else {
         order.use_main();
-        return attempt(settings, text, budget, None, None).await;
+        return attempt(settings, text, budget, None).await.ok().flatten();
     };
     // Without text or a prompt no model gets called, so nothing failed.
     if text.trim().is_empty() || !has_prompt(settings) {
@@ -239,10 +224,7 @@ pub async fn rewrite(
                 answered("main", settings);
                 Some(main)
             }
-            Err(failure) => {
-                if failure == Failure::Key {
-                    order.report_key();
-                }
+            Err(_) => {
                 warn!("Atype: the fallback and main models both failed; pasting the local text");
                 None
             }
@@ -256,13 +238,6 @@ pub async fn rewrite(
         }
         Err(failure) => failure,
     };
-    if failure == Failure::Key {
-        warn!(
-            "Atype: the main model's API key is missing or refused ({})",
-            describe(settings)
-        );
-        order.report_key();
-    }
     let Ok(backup) = ask(&fallback, text, budget, None).await else {
         warn!(
             "Atype: the fallback model failed as well ({}); main model failed; pasting the local text",
@@ -273,7 +248,7 @@ pub async fn rewrite(
     answered("fallback", &fallback);
     if failure == Failure::Down {
         warn!(
-            "Atype: the main model did not answer ({}); asking the fallback first from now on",
+            "Atype: the main model is down ({}); asking the fallback first from now on",
             describe(settings)
         );
         order.reverse(settings, today, &fallback);
@@ -289,12 +264,12 @@ fn main_share(budget: Duration) -> Duration {
 /// Why a model gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
-    /// It could not be reached, answered an error or nothing, or was too slow.
+    /// Unreachable, an error status or an empty answer, or nothing for the
+    /// whole of [`MAX_MAIN_WAIT`] or longer. It reverses the order.
     Down,
-    /// Its API key is missing or refused.
-    Key,
-    /// No model is picked, so nothing was asked.
-    NotSetUp,
+    /// Nothing that says it is down: it is not set up, so it was not asked, or
+    /// it was cut off at a shorter limit. The order stays.
+    NotDown,
 }
 
 /// One attempt that must finish within `limit`.
@@ -303,17 +278,11 @@ async fn attempt(
     text: &str,
     limit: Duration,
     connect_timeout: Option<Duration>,
-    key_refused: Option<&AtomicBool>,
-) -> Option<String> {
-    let call =
-        crate::actions::post_process_transcription(settings, text, connect_timeout, key_refused);
-    match tokio::time::timeout(limit, call).await {
-        Ok(result) => result,
-        Err(_) => {
-            warn!("Atype: LLM post-processing exceeded {limit:?}");
-            None
-        }
-    }
+) -> Result<Option<String>, Elapsed> {
+    let call = crate::actions::post_process_transcription(settings, text, connect_timeout);
+    tokio::time::timeout(limit, call)
+        .await
+        .inspect_err(|_| warn!("Atype: LLM post-processing exceeded {limit:?}"))
 }
 
 /// [`attempt`], with an empty answer counted as a failure and the reason.
@@ -325,7 +294,7 @@ async fn ask(
 ) -> Result<String, Failure> {
     let main = MainModel::of(settings);
     if main.model.trim().is_empty() {
-        return Err(Failure::NotSetUp);
+        return Err(Failure::NotDown);
     }
     let api_key = settings.post_process_api_keys.get(&main.provider);
     if crate::actions::proxy_needs_key(
@@ -334,19 +303,15 @@ async fn ask(
         api_key.map(String::as_str).unwrap_or_default(),
     ) {
         warn!("CLI Proxy URL is outside localhost/private LAN and has no API key");
-        return Err(Failure::Key);
+        return Err(Failure::NotDown);
     }
-    let key_refused = AtomicBool::new(false);
-    attempt(settings, text, limit, connect_timeout, Some(&key_refused))
-        .await
-        .filter(|answer| !answer.trim().is_empty())
-        .ok_or_else(|| {
-            if key_refused.load(Ordering::Relaxed) {
-                Failure::Key
-            } else {
-                Failure::Down
-            }
-        })
+    match attempt(settings, text, limit, connect_timeout).await {
+        Ok(answer) => answer
+            .filter(|answer| !answer.trim().is_empty())
+            .ok_or(Failure::Down),
+        Err(_) if limit < MAX_MAIN_WAIT => Err(Failure::NotDown),
+        Err(_) => Err(Failure::Down),
+    }
 }
 
 fn has_prompt(settings: &AppSettings) -> bool {
@@ -370,16 +335,7 @@ fn describe(settings: &AppSettings) -> String {
     )
 }
 
-/// The fallback model the app is asking first right now, if it is.
-pub fn model_in_use(app: &AppHandle) -> Option<String> {
-    ORDER.in_use(
-        &crate::settings::get_settings(app),
-        &super::config::load(app),
-        today(),
-    )
-}
-
-/// Whether the recording window needs room for the mark.
+/// Whether the recording window keeps room for the mark.
 static MARK: AtomicBool = AtomicBool::new(false);
 
 /// Extra height of the recording window in `state` (logical points).
@@ -396,27 +352,27 @@ pub fn mark_height(state: &str) -> f64 {
 }
 
 /// Tell the recording window whether this session (`rewrites`: it uses the
-/// LLM) carries the mark, and the settings page where the order stands.
+/// LLM) carries the mark.
 pub fn mark_session(app: &AppHandle, rewrites: bool) {
-    let model = model_in_use(app);
-    MARK.store(rewrites && model.is_some(), Ordering::Relaxed);
-    let _ = app.emit("atype-llm-mark", model.clone().filter(|_| rewrites));
-    let _ = app.emit("atype-llm-order", model);
+    let cfg = super::config::load(app);
+    let in_use = ORDER.in_use(&crate::settings::get_settings(app), &cfg, today());
+    let _ = app.emit("atype-llm-mark", mark_window(&cfg, in_use, rewrites));
 }
 
-/// The order may have changed: tell the settings page.
-pub fn publish(app: &AppHandle) {
-    let _ = app.emit("atype-llm-order", model_in_use(app));
+/// The model the mark names now. With a fallback set the window keeps room
+/// for the mark even without one: it is sized when the recording starts, and
+/// an F1 recording can still become an AI command.
+fn mark_window(cfg: &AtypeConfig, in_use: Option<String>, rewrites: bool) -> Option<String> {
+    MARK.store(cfg.llm_fallback.is_some(), Ordering::Relaxed);
+    in_use.filter(|_| rewrites)
 }
 
-/// The one-click switch back (floating window and settings page). It touches
-/// neither the focus nor a running recording.
+/// The one-click switch back (floating window). It touches neither the focus
+/// nor a running recording.
 pub fn switch_to_main(app: &AppHandle) {
     info!("Atype: asking the main model first again");
     ORDER.use_main();
-    MARK.store(false, Ordering::Relaxed);
     let _ = app.emit("atype-llm-mark", None::<String>);
-    let _ = app.emit("atype-llm-order", None::<String>);
     crate::overlay::dismiss_llm_notice(app);
 }
 
@@ -427,7 +383,7 @@ pub fn finish_overlay(app: &AppHandle) {
         .try_state::<std::sync::Arc<crate::managers::audio::AudioRecordingManager>>()
         .is_some_and(|rm| rm.is_recording());
     match (!recording).then(|| ORDER.take_notice()).flatten() {
-        Some(notice) => crate::overlay::show_llm_notice(app, &notice),
+        Some(model) => crate::overlay::show_llm_notice(app, &model),
         None => crate::overlay::hide_recording_overlay(app),
     }
 }
@@ -755,10 +711,7 @@ mod tests {
             order.in_use(&settings, &cfg, day(26)).as_deref(),
             Some("small")
         );
-        let notice = Notice::Switched {
-            model: "small".to_string(),
-        };
-        assert_eq!(order.take_notice(), Some(notice));
+        assert_eq!(order.take_notice().as_deref(), Some("small"));
 
         // The main model is back, but it is not asked and nothing is repeated.
         server.set(BOTH_UP);
@@ -854,33 +807,60 @@ mod tests {
         assert_eq!(order.take_notice(), None);
     }
 
-    /// A bad key is named; it does not count as the main model being down.
+    /// Unreachable, a connection that never completes, an error status (a
+    /// refused key is one) and an empty answer.
     #[tokio::test]
-    async fn a_refused_key_is_named_and_reverses_nothing() {
-        for (provider, key) in [("cliproxy", "bad-key"), ("custom", "")] {
-            let server =
-                Server::start(&[("big", Status(401)), ("small", Text("from small"))]).await;
-            let settings = {
-                let mut s = settings(provider, &server.url, "big");
-                s.post_process_api_keys
-                    .insert(provider.to_string(), key.to_string());
-                s
-            };
-            let backup = fallback(provider, "small");
+    async fn a_hard_failure_reverses_the_order() {
+        let server = Server::start(&[
+            ("refused", Status(401)),
+            ("empty", Text(" ")),
+            ("small", Text("from small")),
+        ])
+        .await;
+        let silent = Server::start(&[]).await;
+        let stuck = silent.url.replace("http://", "https://");
+        let closed = closed_url().await;
+        for (url, model) in [
+            (&closed, "big"),
+            (&stuck, "big"),
+            (&server.url, "refused"),
+            (&server.url, "empty"),
+        ] {
+            let mut settings = settings("cliproxy", url, model);
+            set_url(&mut settings, "custom", &server.url);
+            let backup = fallback("custom", "small");
             let order = Order::new();
             let text = dictate(&order, &settings, Some(&backup), day(26)).await;
-            assert_eq!(text.as_deref(), Some("from small"));
-            assert_eq!(order.take_notice(), Some(Notice::Key), "{provider}");
-            assert_eq!(
-                order.in_use(&settings, &config(Some(&backup)), day(26)),
-                None
-            );
+            assert_eq!(text.as_deref(), Some("from small"), "{url} {model}");
+            assert_eq!(order.take_notice().as_deref(), Some("small"));
+            assert!(order
+                .in_use(&settings, &config(Some(&backup)), day(26))
+                .is_some());
         }
     }
 
-    /// A public proxy address without a key is never called: a missing key.
     #[tokio::test]
-    async fn a_missing_proxy_key_is_named_and_reverses_nothing() {
+    async fn a_timeout_below_four_seconds_uses_the_fallback_for_that_call_only() {
+        let server = Server::start(&[("big", Hang), ("small", Text("from small"))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let backup = fallback("cliproxy", "small");
+        let order = Order::new();
+        let text = dictate(&order, &settings, Some(&backup), day(26)).await;
+        assert_eq!(text.as_deref(), Some("from small"));
+        assert_eq!(order.take_notice(), None);
+        assert_eq!(
+            order.in_use(&settings, &config(Some(&backup)), day(26)),
+            None
+        );
+        server.set(BOTH_UP);
+        let text = dictate(&order, &settings, Some(&backup), day(26)).await;
+        assert_eq!(text.as_deref(), Some("from big"));
+        assert_eq!(server.models(), ["big", "small", "big"]);
+    }
+
+    /// A public proxy address without a key is never called.
+    #[tokio::test]
+    async fn a_missing_proxy_key_uses_the_fallback_and_reverses_nothing() {
         let other = Server::start(&[("small", Text("from small"))]).await;
         let mut settings = settings("cliproxy", "http://proxy.invalid/v1", "big");
         set_url(&mut settings, "custom", &other.url);
@@ -888,7 +868,7 @@ mod tests {
         let order = Order::new();
         let text = dictate(&order, &settings, Some(&backup), day(26)).await;
         assert_eq!(text.as_deref(), Some("from small"));
-        assert_eq!(order.take_notice(), Some(Notice::Key));
+        assert_eq!(order.take_notice(), None);
         assert_eq!(
             order.in_use(&settings, &config(Some(&backup)), day(26)),
             None
@@ -931,15 +911,17 @@ mod tests {
         assert_eq!(main_share(secs(2.5)), secs(1.5));
     }
 
-    /// F2 with its default budget: a silent main model is given up after 4 s.
+    /// F2 with its default budget: a silent main model is given up after 4 s,
+    /// which reverses the order.
     #[tokio::test]
     async fn a_silent_main_model_is_given_up_after_four_seconds_on_f2() {
         let server = Server::start(&[("big", Hang), ("small", Text("from small"))]).await;
         let settings = settings("cliproxy", &server.url, "big");
         let backup = fallback("cliproxy", "small");
+        let order = Order::new();
         let started = Instant::now();
         let text = rewrite(
-            &Order::new(),
+            &order,
             &settings,
             &config(Some(&backup)),
             TEXT,
@@ -951,6 +933,22 @@ mod tests {
         assert_eq!(text.as_deref(), Some("from small"));
         assert!(took >= Duration::from_secs(4), "{took:?}");
         assert!(took < Duration::from_millis(4500), "{took:?}");
+        assert_eq!(order.take_notice().as_deref(), Some("small"));
+    }
+
+    /// The window is sized when the recording starts, so an F1 recording that
+    /// becomes an AI command must already have room for the mark.
+    #[test]
+    fn a_session_that_can_become_a_command_has_room_for_the_mark() {
+        let cfg = config(Some(&fallback("cliproxy", "small")));
+        let in_use = Some("small".to_string());
+        assert_eq!(mark_window(&cfg, in_use.clone(), false), None);
+        assert_eq!(mark_height("recording"), 30.0);
+        assert_eq!(mark_height("streaming"), 30.0);
+        assert_eq!(mark_window(&cfg, in_use, true).as_deref(), Some("small"));
+        assert_eq!(mark_height("recording"), 30.0);
+        assert_eq!(mark_window(&config(None), None, true), None);
+        assert_eq!(mark_height("recording"), 0.0);
     }
 
     #[tokio::test]
@@ -1085,7 +1083,10 @@ mod tests {
         set_url(&mut settings, "cliproxy", "http://proxy.invalid/v1");
         let started = Instant::now();
         let selected = fallback("cliproxy", "small").select(&settings).unwrap();
-        assert_eq!(ask(&selected, TEXT, BUDGET, None).await, Err(Failure::Key));
+        assert_eq!(
+            ask(&selected, TEXT, BUDGET, None).await,
+            Err(Failure::NotDown)
+        );
         // Refused before any lookup or connection.
         assert!(started.elapsed() < Duration::from_millis(50));
         let text = run(&settings, Some(&fallback("cliproxy", "small"))).await;

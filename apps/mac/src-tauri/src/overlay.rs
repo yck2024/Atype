@@ -720,17 +720,17 @@ const LLM_NOTICE_MS: u64 = 6000;
 /// The show generation of the last notice, to tell whether it is still up.
 static LLM_NOTICE_SHOWN: AtomicU64 = AtomicU64::new(0);
 
-/// Atype: say that the fallback model took over, or that the main model's key
-/// is bad, then hide unless a session showed the overlay in the meantime.
-pub fn show_llm_notice(app_handle: &AppHandle, notice: &crate::atype::fallback::Notice) {
+/// Atype: say that the fallback `model` took over, then hide unless a session
+/// showed the overlay in the meantime.
+pub fn show_llm_notice(app_handle: &AppHandle, model: &str) {
     if settings::get_settings(app_handle).overlay_style == OverlayStyle::None {
         return;
     }
     let handle = app_handle.clone();
-    let notice = notice.clone();
+    let model = model.to_string();
     let _ = app_handle.run_on_main_thread(move || {
         if let Some(overlay_window) = handle.get_webview_window("recording_overlay") {
-            let _ = overlay_window.emit("atype-llm-notice", &notice);
+            let _ = overlay_window.emit("atype-llm-notice", &model);
         }
         show_overlay_state_on_main(&handle, "llm_notice");
         let shown = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);

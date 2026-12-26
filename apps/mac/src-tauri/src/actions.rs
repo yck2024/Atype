@@ -18,7 +18,6 @@ use log::{debug, error, warn};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::Manager;
@@ -130,13 +129,11 @@ pub(crate) fn proxy_needs_key(provider_id: &str, base_url: &str, api_key: &str) 
 
 /// One LLM rewrite with the selected provider, model and prompt. `None` when
 /// it is not set up, fails or has no answer. `connect_timeout` bounds the
-/// connection step only; the caller bounds the whole call. `key_refused` is
-/// set when the server rejects the API key.
+/// connection step only; the caller bounds the whole call.
 pub(crate) async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
     connect_timeout: Option<Duration>,
-    key_refused: Option<&AtomicBool>,
 ) -> Option<String> {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
@@ -215,7 +212,6 @@ pub(crate) async fn post_process_transcription(
     let options = crate::llm_client::ChatOptions {
         disable_reasoning: matches!(provider.id.as_str(), "custom" | "openrouter"),
         connect_timeout,
-        key_refused,
     };
 
     if provider.supports_structured_output {
@@ -417,7 +413,6 @@ pub(crate) async fn process_transcription_output(
             crate::atype::fallback::today(),
         )
         .await;
-        crate::atype::fallback::publish(app);
         if let Some(processed_text) = outcome {
             post_processed_text = Some(processed_text.clone());
             final_text = processed_text;

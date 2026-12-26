@@ -1027,13 +1027,7 @@ async setLlmFallback(fallback: LlmFallback | null) : Promise<Result<LlmFallback 
 }
 },
 /**
- * The fallback model while it is asked before the main one, else `None`.
- */
-async getLlmOrder() : Promise<string | null> {
-    return await TAURI_INVOKE("get_llm_order");
-},
-/**
- * Ask the main model first again (floating window and settings page).
+ * Ask the main model first again (floating window).
  */
 async switchToMainLlm() : Promise<void> {
     await TAURI_INVOKE("switch_to_main_llm");

@@ -265,14 +265,7 @@ pub fn set_llm_fallback(
     Ok(fallback)
 }
 
-/// The fallback model while it is asked before the main one, else `None`.
-#[tauri::command]
-#[specta::specta]
-pub fn get_llm_order(app: AppHandle) -> Option<String> {
-    super::fallback::model_in_use(&app)
-}
-
-/// Ask the main model first again (floating window and settings page).
+/// Ask the main model first again (floating window).
 #[tauri::command]
 #[specta::specta]
 pub fn switch_to_main_llm(app: AppHandle) {

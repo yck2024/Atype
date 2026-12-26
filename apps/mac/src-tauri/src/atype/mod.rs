@@ -25,7 +25,7 @@
 //!   [`zh_post::join_japanese`]
 //! - Model loading and the first press without a model → [`model_gate`]
 //! - `actions::process_transcription_output` → [`fallback::rewrite`] (a second
-//!   model when the selected one fails) and [`fallback::publish`]
+//!   model when the selected one fails)
 //! - Paste in `actions::TranscribeAction::stop` → [`fallback::finish_overlay`]
 //!   (the notice that the fallback took over)
 //! - `overlay.rs` window sizes → [`fallback::mark_height`]

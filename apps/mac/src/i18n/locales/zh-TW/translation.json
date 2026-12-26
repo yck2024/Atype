@@ -599,11 +599,9 @@
       "fallback": {
         "title": "備援",
         "none": "無",
-        "description": "上面的模型失敗或太慢時改用這個，之後先問它，直到你改回、重開或隔天。網址與金鑰沿用該供應商的設定。",
+        "description": "上面的模型失敗或太慢時改用這個。連不上、回錯誤、回空白或等滿 4 秒時，之後會先問它，直到你改回、重開或隔天。網址與金鑰沿用該供應商的設定。",
         "model": "備援模型",
-        "modelDescription": "選好模型後備援才會生效。",
-        "inUse": "目前先用備援",
-        "inUseDescription": "主要模型沒有回應，所以先問 {{model}}。重開 App 或隔天會自動改回。"
+        "modelDescription": "選好模型後備援才會生效。"
       },
       "prompts": {
         "title": "提示詞",
@@ -881,9 +879,7 @@
     "llm": {
       "switched": "主要模型沒有回應，改用備援",
       "mark": "備援：{{model}}",
-      "useMain": "改回主要模型",
-      "key": "主要模型的 API 金鑰沒填或被拒絕",
-      "keyHint": "請到「後處理」檢查金鑰"
+      "useMain": "改回主要模型"
     }
   },
   "whatsNew": {

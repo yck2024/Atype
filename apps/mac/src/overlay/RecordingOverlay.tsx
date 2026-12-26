@@ -19,7 +19,7 @@ type OverlayState =
   | "processing"
   // Atype: the Shift+F2 AI style badge (shown for ~1.5 s while idle).
   | "style"
-  // Atype: the fallback model took over, or the main model's key is bad.
+  // Atype: the fallback model took over.
   | "llm_notice"
   // Atype: a press that found no speech model loaded waits for it.
   | "model_loading"
@@ -33,9 +33,6 @@ interface AiStyle {
   position: number;
   total: number;
 }
-
-/** Atype: `atype::fallback::Notice`. */
-type LlmNotice = { kind: "switched"; model: string } | { kind: "key" };
 
 // Number of reactive bars in the waveform (the simple, smoothed style shared by
 // every overlay form). Mic levels arrive as 16 FFT buckets; we take the first N.
@@ -55,9 +52,9 @@ const RecordingOverlay: React.FC = () => {
   // control row shows the style badge until it is cleared (0).
   const [styleStep, setStyleStep] = useState(0);
   // Atype: the fallback model, while it is asked first and this session uses
-  // the LLM; and what the notice says.
+  // the LLM; and the model the notice names.
   const [llmMark, setLlmMark] = useState<string | null>(null);
-  const [llmNotice, setLlmNotice] = useState<LlmNotice | null>(null);
+  const [llmNotice, setLlmNotice] = useState<string | null>(null);
   const styleStepTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // `Stream::play()` returning does not mean hardware callbacks are flowing.
   // Stay visually in an arming state until the backend processes the first
@@ -142,7 +139,7 @@ const RecordingOverlay: React.FC = () => {
         (event) => setLlmMark(event.payload ?? null),
       );
 
-      const unlistenLlmNotice = await listen<LlmNotice>(
+      const unlistenLlmNotice = await listen<string>(
         "atype-llm-notice",
         (event) => setLlmNotice(event.payload),
       );
@@ -385,24 +382,12 @@ const RecordingOverlay: React.FC = () => {
       >
         {llmNotice && (
           <div className="scard sllm-notice" role="alert">
-            <span className="sllm-title">
-              {t(
-                llmNotice.kind === "key"
-                  ? "overlay.llm.key"
-                  : "overlay.llm.switched",
-              )}
-            </span>
+            <span className="sllm-title">{t("overlay.llm.switched")}</span>
             <div className="sllm-row">
-              {llmNotice.kind === "key" ? (
-                <span className="sllm-model">{t("overlay.llm.keyHint")}</span>
-              ) : (
-                <>
-                  <span className="sllm-model">
-                    {t("overlay.llm.mark", { model: llmNotice.model })}
-                  </span>
-                  {useMainButton}
-                </>
-              )}
+              <span className="sllm-model">
+                {t("overlay.llm.mark", { model: llmNotice })}
+              </span>
+              {useMainButton}
             </div>
           </div>
         )}
