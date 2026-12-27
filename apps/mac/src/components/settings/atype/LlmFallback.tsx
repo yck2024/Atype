@@ -231,7 +231,6 @@ export const LlmFallbackRows: React.FC = () => {
                 "settings.postProcessing.fallback.baseUrlPlaceholder",
               )}
               disabled={!own || savingField === "baseUrl"}
-              className="min-w-[380px]"
             />
           </div>
         </SettingContainer>
