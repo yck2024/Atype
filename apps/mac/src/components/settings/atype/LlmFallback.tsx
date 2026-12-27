@@ -80,12 +80,21 @@ export const LlmFallbackRows: React.FC = () => {
     {},
   );
   const [fetching, setFetching] = useState<string>();
+  const [ownEdits, setOwnEdits] = useState(0);
+  const listKey = (id: string) =>
+    JSON.stringify([
+      id,
+      settings?.post_process_providers?.find((p) => p.id === id)?.base_url,
+      settings?.post_process_api_keys?.[id],
+      ownEdits,
+    ]);
   const fetchModels = async (id: string) => {
+    const key = listKey(id);
     setFetching(id);
     try {
       const result = await commands.fetchLlmFallbackModels(id);
       if (result.status === "ok")
-        setModels((all) => ({ ...all, [id]: result.data }));
+        setModels((all) => ({ ...all, [key]: result.data }));
       else console.error("Failed to fetch models:", result.error);
     } catch (error) {
       console.error("Failed to fetch models:", error);
@@ -132,7 +141,7 @@ export const LlmFallbackRows: React.FC = () => {
       return;
     }
     void save({ provider_id: id, model: "" });
-    if (!models[id]?.length) void fetchModels(id);
+    void fetchModels(id);
   };
 
   const selectModel = (model: string) => {
@@ -154,7 +163,7 @@ export const LlmFallbackRows: React.FC = () => {
       toast.error(t("settings.atype.errors.save", { error }));
     };
     set(value);
-    setModels((all) => ({ ...all, [provider]: undefined }));
+    setOwnEdits((count) => count + 1);
     setSavingField(field);
     try {
       const result = await (field === "apiKey"
@@ -179,7 +188,7 @@ export const LlmFallbackRows: React.FC = () => {
   const isShared = own?.baseUrl === "" && own.apiKey === "";
   const listed =
     provider &&
-    (models[provider] ??
+    (models[listKey(provider)] ??
       (isShared ? postProcessModelOptions[provider] : undefined));
   const modelOptions = fallback
     ? [...new Set([...(listed || []), fallback.model])]
