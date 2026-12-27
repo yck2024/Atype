@@ -287,12 +287,12 @@
         },
         "timeout": {
           "label": "LLM Time Budget",
-          "description": "If the AI takes longer than this, the formatted raw text is pasted instead",
+          "description": "If the AI takes longer than this, the formatted raw text is pasted instead. With a fallback, the wait can be up to 4 seconds longer",
           "value": "{{seconds}} s"
         },
         "commandTimeout": {
           "label": "AI command time budget",
-          "description": "Emails and meeting notes take longer; past this the formatted original is pasted"
+          "description": "Emails and meeting notes take longer; past this the formatted original is pasted. With a fallback, the wait can be up to 4 seconds longer"
         },
         "zhPost": {
           "label": "Chinese Formatting (Traditional, full-width punctuation, spacing)",
@@ -596,6 +596,13 @@
           "refreshModels": "Refresh models"
         }
       },
+      "fallback": {
+        "title": "Fallback",
+        "none": "None",
+        "description": "Used when the model above fails or is too slow. After a failure or a 4-second wait it is asked first until you switch back, restart or the day ends. It uses that provider's address and key.",
+        "model": "Fallback model",
+        "modelDescription": "The fallback stays off until a model is picked."
+      },
       "prompts": {
         "title": "Prompt",
         "selectedPrompt": {
@@ -871,7 +878,12 @@
     "styleCount": " ({{position}}/{{total}})",
     "loadingModel": "Loading speech model…",
     "modelReady": "Ready",
-    "modelFailed": "Speech model failed to load"
+    "modelFailed": "Speech model failed to load",
+    "llm": {
+      "switched": "Main model did not answer. Using the fallback",
+      "mark": "Fallback: {{model}}",
+      "useMain": "Use main model"
+    }
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}} may be blocking 1 shortcut",

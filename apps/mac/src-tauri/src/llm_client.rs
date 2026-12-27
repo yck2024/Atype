@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::error::Error as StdError;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 #[derive(Debug, Serialize)]
 struct ChatMessage {
@@ -172,11 +173,28 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
     Ok(headers)
 }
 
+/// Per-call choices for a chat completion request.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChatOptions {
+    /// Ask the endpoint to skip reasoning/thinking.
+    pub disable_reasoning: bool,
+    /// Give up on connecting (DNS, TCP and TLS) after this long. `None` = no
+    /// limit of its own.
+    pub connect_timeout: Option<Duration>,
+}
+
 /// Create an HTTP client with provider-specific headers
-fn create_client(provider: &PostProcessProvider, api_key: &str) -> Result<reqwest::Client, String> {
+fn create_client(
+    provider: &PostProcessProvider,
+    api_key: &str,
+    connect_timeout: Option<Duration>,
+) -> Result<reqwest::Client, String> {
     let headers = build_headers(provider, api_key)?;
-    reqwest::Client::builder()
-        .default_headers(headers)
+    let mut builder = reqwest::Client::builder().default_headers(headers);
+    if let Some(limit) = connect_timeout {
+        builder = builder.connect_timeout(limit);
+    }
+    builder
         .build()
         .map_err(|e| report_reqwest_error("Failed to build HTTP client", &e))
 }
@@ -254,7 +272,7 @@ fn sanitized_url(url: &reqwest::Url) -> String {
     url.to_string()
 }
 
-fn sanitized_url_for_log(url: &str) -> String {
+pub(crate) fn sanitized_url_for_log(url: &str) -> String {
     reqwest::Url::parse(url)
         .map(|url| sanitized_url(&url))
         // Do not echo an invalid URL: the parse failure might have been caused
@@ -294,6 +312,32 @@ fn report_reqwest_error(context: &str, error: &reqwest::Error) -> String {
     details
 }
 
+/// The machine-readable part of an API error body (`error.type`, `.code`,
+/// `.status`), for logs. The free-text message is left out because servers may
+/// quote the request (dictated text) or the API key in it.
+fn api_error_codes(body: &str) -> String {
+    let parsed: Value = serde_json::from_str(body).unwrap_or_default();
+    let error = parsed.get("error").unwrap_or(&parsed);
+    let codes: Vec<String> = ["type", "code", "status"]
+        .iter()
+        .filter_map(|field| match error.get(field)? {
+            Value::Number(n) => Some(n.to_string()),
+            Value::String(s)
+                if (1..=48).contains(&s.len())
+                    && s.chars().all(|c| c.is_ascii_alphabetic() || c == '_') =>
+            {
+                Some(s.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    if codes.is_empty() {
+        "no error code".to_string()
+    } else {
+        codes.join(", ")
+    }
+}
+
 /// Send a chat completion request to an OpenAI-compatible API
 /// Returns Ok(Some(content)) on success, Ok(None) if response has no content,
 /// or Err on actual errors (HTTP, parsing, etc.)
@@ -302,25 +346,16 @@ pub async fn send_chat_completion(
     api_key: String,
     model: &str,
     prompt: String,
-    disable_reasoning: bool,
+    options: ChatOptions,
 ) -> Result<Option<String>, String> {
-    send_chat_completion_with_schema(
-        provider,
-        api_key,
-        model,
-        prompt,
-        None,
-        None,
-        disable_reasoning,
-    )
-    .await
+    send_chat_completion_with_schema(provider, api_key, model, prompt, None, None, options).await
 }
 
 /// Send a chat completion request with structured output support.
 /// When json_schema is provided, uses structured outputs mode.
 /// system_prompt is used as the system message when provided.
 ///
-/// When disable_reasoning is set, the request carries the reasoning-disable
+/// When options.disable_reasoning is set, the request carries the reasoning-disable
 /// fields the endpoint is expected to understand. Not every OpenAI-compatible
 /// endpoint accepts them (DeepSeek, Gemini's compat layer, and some OpenRouter
 /// upstreams reject with 400), so a 400/422 answer to such a request triggers
@@ -333,7 +368,7 @@ pub async fn send_chat_completion_with_schema(
     user_content: String,
     system_prompt: Option<String>,
     json_schema: Option<Value>,
-    disable_reasoning: bool,
+    options: ChatOptions,
 ) -> Result<Option<String>, String> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
@@ -343,7 +378,7 @@ pub async fn send_chat_completion_with_schema(
         sanitized_url_for_log(&url)
     );
 
-    let client = create_client(provider, &api_key)?;
+    let client = create_client(provider, &api_key, options.connect_timeout)?;
 
     // Build messages vector
     let mut messages = Vec::new();
@@ -373,7 +408,7 @@ pub async fn send_chat_completion_with_schema(
     });
 
     let key = endpoint_key(provider, model);
-    let reasoning = if disable_reasoning && !is_known_rejected(&key) {
+    let reasoning = if options.disable_reasoning && !is_known_rejected(&key) {
         reasoning_disable_params(provider)
     } else {
         ReasoningParams::default()
@@ -412,7 +447,8 @@ pub async fn send_chat_completion_with_schema(
         });
         info!(
             "Endpoint rejected request with reasoning disabled (status {}): {}. Retrying without reasoning fields",
-            status, error_text
+            status,
+            api_error_codes(&error_text)
         );
 
         request_body.reasoning = ReasoningParams::default();
@@ -446,7 +482,8 @@ pub async fn send_chat_completion_with_schema(
             .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e));
         return Err(format!(
             "API request failed with status {}: {}",
-            status, error_text
+            status,
+            api_error_codes(&error_text)
         ));
     }
 
@@ -472,7 +509,7 @@ pub async fn fetch_models(
 
     debug!("Fetching models from: {}", sanitized_url_for_log(&url));
 
-    let client = create_client(provider, &api_key)?;
+    let client = create_client(provider, &api_key, None)?;
 
     let response = client
         .get(&url)
@@ -660,6 +697,15 @@ mod tests {
         assert!(details.contains(&format!("url: {base_url}/private")));
         assert!(!details.contains("SECRET_QUERY_TOKEN"));
         assert!(!details.contains("#private"));
+    }
+
+    #[test]
+    fn api_error_codes_leave_out_free_text() {
+        let body = r#"{"error":{"message":"bad input: PRIVATE TEXT, key sk-secret",
+            "type":"invalid_request_error","code":400,"status":"not a code: PRIVATE"}}"#;
+        assert_eq!(api_error_codes(body), "invalid_request_error, 400");
+        assert_eq!(api_error_codes("PRIVATE TEXT"), "no error code");
+        assert_eq!(api_error_codes(r#"["PRIVATE"]"#), "no error code");
     }
 
     #[test]

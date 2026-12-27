@@ -26,6 +26,8 @@ pub fn is_lan_url(base_url: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
+    // Atype: IPv6 hosts come with brackets, which IpAddr does not parse.
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(address) = host.parse::<IpAddr>() {
         return match address {
             IpAddr::V4(address) => is_lan_ipv4(address),
@@ -1327,6 +1329,28 @@ pub fn get_recording_retention_period(app: &AppHandle) -> RecordingRetentionPeri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_urls_exclude_public_addresses() {
+        for url in [
+            "http://127.0.0.1:8317/v1",
+            "http://192.168.1.20:8317/v1",
+            "http://localhost:8317/v1",
+            "http://nas.local/v1",
+            "http://[::1]:8317/v1",
+            "http://[fd00::1]:8317/v1",
+        ] {
+            assert!(is_lan_url(url), "{url}");
+        }
+        for url in [
+            "https://proxy.example.com/v1",
+            "http://8.8.8.8/v1",
+            "http://[2001:4860:4860::8888]/v1",
+            "127.0.0.1:8317/v1",
+        ] {
+            assert!(!is_lan_url(url), "{url}");
+        }
+    }
 
     #[test]
     fn stored_binding_returns_the_requested_binding() {

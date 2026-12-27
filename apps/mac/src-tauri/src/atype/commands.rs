@@ -5,6 +5,7 @@
 //! store is not touched.
 
 use super::config::{self, AtypeConfig};
+use super::fallback::LlmFallback;
 use chrono::{DateTime, Datelike, Local};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -90,6 +91,7 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
     incoming.style_rotation = stored.style_rotation.clone();
     incoming.live_preview = stored.live_preview;
     incoming.app_styles = stored.app_styles.clone();
+    incoming.llm_fallback = stored.llm_fallback.clone();
     incoming.short_skip_chars = incoming.short_skip_chars.min(SHORT_SKIP_MAX_CHARS);
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming
@@ -237,6 +239,37 @@ pub fn get_live_preview(app: AppHandle) -> Result<bool, String> {
 pub fn set_live_preview(app: AppHandle, enabled: bool) -> Result<bool, String> {
     config::update(&app, |cfg| cfg.live_preview = enabled)?;
     Ok(enabled)
+}
+
+/// The fallback for the LLM step; `None` when it is off.
+#[tauri::command]
+#[specta::specta]
+pub fn get_llm_fallback(app: AppHandle) -> Result<Option<LlmFallback>, String> {
+    config::update(&app, |cfg| cfg.llm_fallback.clone())
+}
+
+/// Save the fallback for the LLM step (`None` turns it off). It stays unused
+/// until its model is filled in.
+#[tauri::command]
+#[specta::specta]
+pub fn set_llm_fallback(
+    app: AppHandle,
+    fallback: Option<LlmFallback>,
+) -> Result<Option<LlmFallback>, String> {
+    let fallback = fallback
+        .map(|f| f.checked(&crate::settings::get_settings(&app)))
+        .transpose()?;
+    config::update(&app, |cfg| cfg.llm_fallback = fallback.clone())?;
+    // A new choice starts with the main model first.
+    super::fallback::switch_to_main(&app);
+    Ok(fallback)
+}
+
+/// Ask the main model first again (floating window).
+#[tauri::command]
+#[specta::specta]
+pub fn switch_to_main_llm(app: AppHandle) {
+    super::fallback::switch_to_main(&app);
 }
 
 /// Open the second-brain folder in Finder, creating it first if needed.
@@ -484,6 +517,20 @@ mod tests {
         let cfg = sanitize(incoming, &stored);
         assert_eq!(cfg.llm_timeout_ms, LLM_TIMEOUT_MIN_MS);
         assert_eq!(cfg.brain_dir.as_deref(), Some("~/Notes/brain"));
+    }
+
+    #[test]
+    fn sanitize_keeps_the_stored_llm_fallback() {
+        // The 個人化 page does not send it; it saves through set_llm_fallback.
+        let stored = AtypeConfig {
+            llm_fallback: Some(LlmFallback {
+                provider_id: "cliproxy".to_string(),
+                model: "small".to_string(),
+            }),
+            ..AtypeConfig::default()
+        };
+        let cfg = sanitize(AtypeConfig::default(), &stored);
+        assert_eq!(cfg.llm_fallback, stored.llm_fallback);
     }
 
     #[test]

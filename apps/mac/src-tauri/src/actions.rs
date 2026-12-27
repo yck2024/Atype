@@ -119,7 +119,22 @@ fn should_use_streaming_overlay(style: OverlayStyle, is_streaming: bool) -> bool
     style == OverlayStyle::Live && is_streaming
 }
 
-async fn post_process_transcription(settings: &AppSettings, transcription: &str) -> Option<String> {
+/// A CLI Proxy address outside this Mac and the private network is only
+/// called with a key.
+pub(crate) fn proxy_needs_key(provider_id: &str, base_url: &str, api_key: &str) -> bool {
+    provider_id == crate::settings::CLIPROXY_PROVIDER_ID
+        && api_key.trim().is_empty()
+        && !crate::settings::is_lan_url(base_url)
+}
+
+/// One LLM rewrite with the selected provider, model and prompt. `None` when
+/// it is not set up, fails or has no answer. `connect_timeout` bounds the
+/// connection step only; the caller bounds the whole call.
+pub(crate) async fn post_process_transcription(
+    settings: &AppSettings,
+    transcription: &str,
+    connect_timeout: Option<Duration>,
+) -> Option<String> {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
         return None;
@@ -186,10 +201,7 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
         .cloned()
         .unwrap_or_default();
 
-    if provider.id == crate::settings::CLIPROXY_PROVIDER_ID
-        && api_key.trim().is_empty()
-        && !crate::settings::is_lan_url(&provider.base_url)
-    {
+    if proxy_needs_key(&provider.id, &provider.base_url, &api_key) {
         warn!("CLI Proxy URL is outside localhost/private LAN and has no API key; skipping LLM post-processing");
         return None;
     }
@@ -197,7 +209,10 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
     // Ask these providers to skip reasoning/thinking — post-processing rarely
     // benefits from it and it adds seconds of latency. llm_client picks the
     // field the endpoint understands and retries without it if rejected.
-    let disable_reasoning = matches!(provider.id.as_str(), "custom" | "openrouter");
+    let options = crate::llm_client::ChatOptions {
+        disable_reasoning: matches!(provider.id.as_str(), "custom" | "openrouter"),
+        connect_timeout,
+    };
 
     if provider.supports_structured_output {
         debug!("Using structured outputs for provider '{}'", provider.id);
@@ -269,7 +284,7 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
             user_content,
             Some(system_prompt),
             Some(json_schema),
-            disable_reasoning,
+            options,
         )
         .await
         {
@@ -325,7 +340,7 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
         api_key,
         &model,
         processed_prompt,
-        disable_reasoning,
+        options,
     )
     .await
     {
@@ -344,9 +359,8 @@ async fn post_process_transcription(settings: &AppSettings, transcription: &str)
         }
         Err(e) => {
             error!(
-                "LLM post-processing failed for provider '{}': {}. Falling back to original transcription.",
-                provider.id,
-                e
+                "LLM post-processing failed for provider '{}': {}",
+                provider.id, e
             );
             None
         }
@@ -373,7 +387,7 @@ pub(crate) async fn process_transcription_output(
 
     // Atype: the personal dictionary fixes misheard terms and spoken fillers
     // go locally first, and the dictionary's terms go to the LLM as
-    // <known_terms>. The LLM gets a bounded time budget; past it, the
+    // <known_terms>. Each LLM attempt gets a bounded time; with no answer, the
     // deterministic layer below runs on the locally cleaned transcription and
     // that is what gets pasted. A short F2 sentence in a cleanup style skips
     // the LLM.
@@ -389,19 +403,16 @@ pub(crate) async fn process_transcription_output(
         && !crate::atype::skip_llm_for_short(&settings, &atype_cfg, command, &final_text);
     if post_process {
         let budget = std::time::Duration::from_millis(llm_timeout_ms.max(1));
-        let outcome =
-            match tokio::time::timeout(budget, post_process_transcription(&settings, &final_text))
-                .await
-            {
-                Ok(result) => result,
-                Err(_) => {
-                    warn!(
-                    "Atype: LLM post-processing exceeded {} ms; pasting the deterministic result",
-                    llm_timeout_ms
-                );
-                    None
-                }
-            };
+        // Atype: the selected model and, when one is set, the fallback model.
+        let outcome = crate::atype::fallback::rewrite(
+            &crate::atype::fallback::ORDER,
+            &settings,
+            &atype_cfg,
+            &final_text,
+            budget,
+            crate::atype::fallback::today(),
+        )
+        .await;
         if let Some(processed_text) = outcome {
             post_processed_text = Some(processed_text.clone());
             final_text = processed_text;
@@ -850,7 +861,8 @@ impl ShortcutAction for TranscribeAction {
                                             let _ = ah_clone.emit("paste-error", ());
                                         }
                                     }
-                                    utils::hide_recording_overlay(&ah_clone);
+                                    // Atype: a notice about the fallback, else hide.
+                                    crate::atype::fallback::finish_overlay(&ah_clone);
                                     set_tray_state(&ah_clone, TrayIconState::Idle);
                                 })
                                 .unwrap_or_else(|e| {

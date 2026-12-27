@@ -46,6 +46,7 @@ const toConfig = (view: AtypeConfigView): AtypeConfig => ({
   app_style_memory: view.app_style_memory,
   // Managed by the app; the backend keeps the stored value.
   app_styles: [],
+  llm_fallback: null,
 });
 
 const errorText = (error: unknown) =>

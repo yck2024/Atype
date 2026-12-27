@@ -13,7 +13,7 @@
 
 - **桌面殼用 Handy**（MIT，Tauri 2 + Rust）：熱鍵、錄音、可靠貼上、Secure Input、浮窗、模型下載。Atype 自己的邏輯全部放在 `apps/mac/src-tauri/src/atype/`，對殼的程式碼只留幾行掛鉤。不定期跟上游同步，只在需要時挑單一修正搬過來。
 - **辨識在本機**：預設 SenseVoice Small（GGUF，約 240 MB，Apple Silicon 走 Metal）。對照組 Qwen3-ASR 0.6B。之後加 macOS 26+ 的 Apple `SpeechTranscriber`。
-- **整理用雲端 LLM**：預設 Gemini 3.1 Flash-Lite，備選 Claude Haiku 4.5。只送文字，不送音訊、視窗標題或網址。超過 2.5 秒沒回來就貼本機處理過的原文。
+- **整理用雲端 LLM**：預設 Gemini 3.1 Flash-Lite，備選 Claude Haiku 4.5。只送文字，不送音訊、視窗標題或網址。超過 2.5 秒沒回來就貼本機處理過的原文（Mac 設了備援模型時會先換備援，見 [ADR 0003](adr/0003-llm-fallback.md)）。
 - **繁體與排版不靠 LLM**：確定性中文層（OpenCC `s2twp` 閘門、全形標點、中英空格）每次都跑；日文（有平假名，或語言設為 ja）改走 `japanese.rs`，保留日文漢字與標點。
 - **第二大腦**：每一筆輸入都追加到 `atype.jsonl` 和每日 Markdown，預設放 iCloud Drive 的 `service-db/Atype`。
 - **主熱鍵**：見 [Mac 快捷鍵設定](../apps/mac/README.md#第一次設定)。
