@@ -47,6 +47,9 @@ const toConfig = (view: AtypeConfigView): AtypeConfig => ({
   // Managed by the app; the backend keeps the stored value.
   app_styles: [],
   llm_fallback: null,
+  // Edited with setLlmFallbackApiKey/BaseUrl; the backend keeps the stored ones.
+  llm_fallback_api_keys: {},
+  llm_fallback_base_urls: {},
 });
 
 const errorText = (error: unknown) =>

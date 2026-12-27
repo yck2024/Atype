@@ -1027,6 +1027,64 @@ async setLlmFallback(fallback: LlmFallback | null) : Promise<Result<LlmFallback 
 }
 },
 /**
+ * The fallback's own API key for `provider_id`; empty when it has none.
+ */
+async getLlmFallbackApiKey(providerId: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_llm_fallback_api_key", { providerId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Save the fallback's own API key for `provider_id`; empty removes it, so the
+ * provider's saved key is used again.
+ */
+async setLlmFallbackApiKey(providerId: string, apiKey: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_fallback_api_key", { providerId, apiKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The fallback's own address for `provider_id`; empty when it has none.
+ */
+async getLlmFallbackBaseUrl(providerId: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_llm_fallback_base_url", { providerId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Save the fallback's own address for `provider_id`; empty removes it, so the
+ * provider's saved address is used again.
+ */
+async setLlmFallbackBaseUrl(providerId: string, baseUrl: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_fallback_base_url", { providerId, baseUrl }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The models `provider_id` offers the fallback, asked at its own address and
+ * with its own key, as far as it has them.
+ */
+async fetchLlmFallbackModels(providerId: string) : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("fetch_llm_fallback_models", { providerId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Ask the main model first again (floating window).
  */
 async switchToMainLlm() : Promise<void> {
@@ -1270,7 +1328,20 @@ app_styles: AppStyle[];
  * one fails (see `atype::fallback`). `None` = off. Mac only. Edited with
  * `set_llm_fallback`, not `set_atype_config`.
  */
-llm_fallback: LlmFallback | null }
+llm_fallback: LlmFallback | null; 
+/**
+ * The fallback's own API keys, one per provider; the main model never
+ * uses them. A provider without one here uses its saved key. Mac only.
+ * Edited with `set_llm_fallback_api_key`, not `set_atype_config`.
+ */
+llm_fallback_api_keys: SecretMap; 
+/**
+ * The fallback's own addresses, one per provider with an editable one
+ * (CLI Proxy, Custom). A provider without one here uses its saved
+ * address. With one, its saved key is not sent there. Mac only. Edited
+ * with `set_llm_fallback_base_url`, not `set_atype_config`.
+ */
+llm_fallback_base_urls: Partial<{ [key in string]: string }> }
 /**
  * [`AtypeConfig`] plus the folder the second brain actually writes to.
  */
@@ -1342,7 +1413,8 @@ export type KeyboardImplementation = "tauri" | "handy_keys"
 export type LLMPrompt = { id: string; name: string; prompt: string }
 /**
  * The fallback in `atype.json`. The address and key are the ones stored for
- * that provider; it may be the main provider with another model.
+ * that provider unless the fallback has its own ([`use_own_endpoint`]); it
+ * may be the main provider with another model.
  */
 export type LlmFallback = { provider_id: string; model: string }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"

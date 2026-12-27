@@ -599,7 +599,15 @@
       "fallback": {
         "title": "備援",
         "none": "無",
-        "description": "上面的模型失敗或太慢時改用這個。連不上、回錯誤、回空白或等滿 4 秒時，之後會先問它，直到你改回、重開或隔天。網址與金鑰沿用該供應商的設定。",
+        "description": "上面的模型失敗或太慢時改用這個。連不上、回錯誤、回空白或等滿 4 秒時，之後會先問它，直到你改回、重開或隔天。",
+        "apiKey": "備援 API 金鑰",
+        "apiKeyCliProxy": "備援 Proxy API 金鑰",
+        "apiKeyDescription": "只給備援用，每個供應商各存一把。留空就用該供應商已存的金鑰；備援填了自己的網址時，已存的金鑰不會送過去。",
+        "apiKeyPlaceholder": "留空：沿用該供應商的金鑰",
+        "apiKeyPlaceholderOwnUrl": "留空：不送金鑰",
+        "baseUrl": "備援基礎網址",
+        "baseUrlDescription": "只給備援用，每個供應商各存一個。留空就用該供應商已存的網址。",
+        "baseUrlPlaceholder": "留空：沿用該供應商的網址",
         "model": "備援模型",
         "modelDescription": "選好模型後備援才會生效。"
       },
