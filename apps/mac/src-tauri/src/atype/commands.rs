@@ -6,6 +6,7 @@
 
 use super::config::{self, AtypeConfig};
 use super::fallback::LlmFallback;
+use crate::settings::AppSettings;
 use chrono::{DateTime, Datelike, Local};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -92,6 +93,8 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
     incoming.live_preview = stored.live_preview;
     incoming.app_styles = stored.app_styles.clone();
     incoming.llm_fallback = stored.llm_fallback.clone();
+    incoming.llm_fallback_api_keys = stored.llm_fallback_api_keys.clone();
+    incoming.llm_fallback_base_urls = stored.llm_fallback_base_urls.clone();
     incoming.short_skip_chars = incoming.short_skip_chars.min(SHORT_SKIP_MAX_CHARS);
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming
@@ -263,6 +266,117 @@ pub fn set_llm_fallback(
     // A new choice starts with the main model first.
     super::fallback::switch_to_main(&app);
     Ok(fallback)
+}
+
+/// The fallback's own API key for `provider_id`; empty when it has none.
+#[tauri::command]
+#[specta::specta]
+pub fn get_llm_fallback_api_key(app: AppHandle, provider_id: String) -> Result<String, String> {
+    config::update(&app, |cfg| {
+        cfg.llm_fallback_api_keys
+            .get(&provider_id)
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
+/// Save the fallback's own API key for `provider_id`; empty removes it, so the
+/// provider's saved key is used again.
+#[tauri::command]
+#[specta::specta]
+pub fn set_llm_fallback_api_key(
+    app: AppHandle,
+    provider_id: String,
+    api_key: String,
+) -> Result<String, String> {
+    // The same providers as `set_llm_fallback` accepts.
+    let provider_id = LlmFallback {
+        provider_id,
+        model: String::new(),
+    }
+    .checked(&crate::settings::get_settings(&app))?
+    .provider_id;
+    let api_key = api_key.trim().to_string();
+    config::update(&app, |cfg| {
+        if api_key.is_empty() {
+            cfg.llm_fallback_api_keys.remove(&provider_id);
+        } else {
+            cfg.llm_fallback_api_keys
+                .insert(provider_id, api_key.clone());
+        }
+    })?;
+    super::fallback::switch_to_main(&app);
+    Ok(api_key)
+}
+
+/// The fallback's own address for `provider_id`; empty when it has none.
+#[tauri::command]
+#[specta::specta]
+pub fn get_llm_fallback_base_url(app: AppHandle, provider_id: String) -> Result<String, String> {
+    config::update(&app, |cfg| {
+        cfg.llm_fallback_base_urls
+            .get(&provider_id)
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
+/// Save the fallback's own address for `provider_id`; empty removes it, so the
+/// provider's saved address is used again.
+#[tauri::command]
+#[specta::specta]
+pub fn set_llm_fallback_base_url(
+    app: AppHandle,
+    provider_id: String,
+    base_url: String,
+) -> Result<String, String> {
+    let editable = crate::settings::get_settings(&app)
+        .post_process_provider(&provider_id)
+        .is_some_and(super::fallback::address_editable);
+    if !editable {
+        return Err(format!(
+            "Provider '{provider_id}' does not allow editing the base URL"
+        ));
+    }
+    let base_url = base_url.trim().to_string();
+    config::update(&app, |cfg| {
+        if base_url.is_empty() {
+            cfg.llm_fallback_base_urls.remove(&provider_id);
+        } else {
+            cfg.llm_fallback_base_urls
+                .insert(provider_id, base_url.clone());
+        }
+    })?;
+    super::fallback::switch_to_main(&app);
+    Ok(base_url)
+}
+
+/// The models `provider_id` offers the fallback, asked at its own address and
+/// with its own key, as far as it has them.
+#[tauri::command]
+#[specta::specta]
+pub async fn fetch_llm_fallback_models(
+    app: AppHandle,
+    provider_id: String,
+) -> Result<Vec<String>, String> {
+    let settings = crate::settings::get_settings(&app);
+    fallback_models(settings, &config::load(&app), &provider_id).await
+}
+
+pub(super) async fn fallback_models(
+    mut settings: AppSettings,
+    cfg: &AtypeConfig,
+    provider_id: &str,
+) -> Result<Vec<String>, String> {
+    super::fallback::use_own_endpoint(&mut settings, cfg, provider_id);
+    let key = settings.post_process_api_keys.get(provider_id).cloned();
+    crate::shortcut::fetch_models_for(&settings, provider_id)
+        .await
+        // An endpoint may quote the key it refused.
+        .map_err(|error| match key.filter(|key| !key.is_empty()) {
+            Some(key) => error.replace(&key, "[REDACTED]"),
+            None => error,
+        })
 }
 
 /// Ask the main model first again (floating window).
@@ -531,6 +645,20 @@ mod tests {
         };
         let cfg = sanitize(AtypeConfig::default(), &stored);
         assert_eq!(cfg.llm_fallback, stored.llm_fallback);
+    }
+
+    #[test]
+    fn sanitize_keeps_the_stored_llm_fallback_endpoints() {
+        let mut stored = AtypeConfig::default();
+        stored
+            .llm_fallback_api_keys
+            .insert("cliproxy".to_string(), "fallback-key".to_string());
+        stored
+            .llm_fallback_base_urls
+            .insert("cliproxy".to_string(), "http://127.0.0.1:9/v1".to_string());
+        let cfg = sanitize(AtypeConfig::default(), &stored);
+        assert_eq!(cfg.llm_fallback_api_keys, stored.llm_fallback_api_keys);
+        assert_eq!(cfg.llm_fallback_base_urls, stored.llm_fallback_base_urls);
     }
 
     #[test]

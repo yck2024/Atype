@@ -80,6 +80,15 @@ pub struct AtypeConfig {
     /// one fails (see `atype::fallback`). `None` = off. Mac only. Edited with
     /// `set_llm_fallback`, not `set_atype_config`.
     pub llm_fallback: Option<super::fallback::LlmFallback>,
+    /// The fallback's own API keys, one per provider; the main model never
+    /// uses them. A provider without one here uses its saved key. Mac only.
+    /// Edited with `set_llm_fallback_api_key`, not `set_atype_config`.
+    pub llm_fallback_api_keys: crate::settings::SecretMap,
+    /// The fallback's own addresses, one per provider with an editable one
+    /// (CLI Proxy, Custom). A provider without one here uses its saved
+    /// address. With one, its saved key is not sent there. Mac only. Edited
+    /// with `set_llm_fallback_base_url`, not `set_atype_config`.
+    pub llm_fallback_base_urls: std::collections::HashMap<String, String>,
 }
 
 impl Default for AtypeConfig {
@@ -103,6 +112,8 @@ impl Default for AtypeConfig {
             app_style_memory: true,
             app_styles: Vec::new(),
             llm_fallback: None,
+            llm_fallback_api_keys: Default::default(),
+            llm_fallback_base_urls: Default::default(),
         }
     }
 }

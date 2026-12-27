@@ -76,7 +76,7 @@ Atype 要能把字貼進其他 App，需要「系統設定 → 隱私權與安�
 
 1. 「後處理」→ 供應商選 CLI Proxy，填網址（含 `/v1`），按模型旁的重新整理，選主要模型。
 2. 同一區的「備援」選供應商。同一個 proxy 換模型就再選一次 CLI Proxy，然後選「備援模型」。
-3. 備援若是別的供應商，網址與金鑰用該供應商已存的設定：先把它選成主要供應商填好，再選回來。
+3. 「備援基礎網址」（CLI Proxy 與 Custom 才有）和「備援 API 金鑰」都是選填，只給備援用，主要模型不會用到；每個供應商各存一份。留空就用該供應商已存的網址與金鑰，所以同一個供應商也可以讓主要和備援用不同的網址或金鑰。備援填了自己的網址時，已存的金鑰不會送過去：那個網址要金鑰就在「備援 API 金鑰」填。
 
 **怎麼切換。** 平常先試主要的模型。主要模型連不上、回錯誤、回空白，或太久沒回應（AI 指令 4 秒、主熱鍵 1.5 秒）時，這一次由備援回答。連不上、回錯誤、回空白，或等滿 4 秒都沒回應，之後**順序反過來**：先問備援，不再等主要模型。不到 4 秒的逾時（例如主熱鍵的 1.5 秒）只有這一次用備援，順序不變。
 
@@ -140,6 +140,8 @@ bun run app:install
 | `style_rotation`           | `["atype_smart", "atype_email"]` | Shift + F2 依序輪流的提示詞 id，最多 5 個（在「後處理」頁編輯）           |
 | `live_preview`             | `true`                           | 「即時」浮窗對不支援串流的模型顯示即時預覽（開關在「進階」）              |
 | `llm_fallback`             | `null`                           | 備援的供應商與模型，`null` = 關（在「後處理」頁編輯）                     |
+| `llm_fallback_api_keys`    | `{}`                             | 備援自己的金鑰，按供應商分開（在「後處理」頁填），不填沿用供應商的        |
+| `llm_fallback_base_urls`   | `{}`                             | 備援自己的網址，按供應商分開（在「後處理」頁填），不填沿用供應商的        |
 | `defaults_version`         | —                                | App 自己管理，不用改                                                      |
 | `shared_command_prompt_id` | `null`                           | 與 iPhone 共用的 AI 指令提示詞，App 自己管理，不用改                      |
 
@@ -162,7 +164,7 @@ bun run app:install
 | `update.rs`       | App 內更新：打開後與每天檢查 GitHub release 的 `latest.json`，錄音與轉錄結束後才跳「立即更新／稍後」，下載、驗證簽章、換掉 App 後重新啟動                                                                                                                                |
 | `mod.rs`          | 中文模型清單與推薦順序、主熱鍵是否走 LLM                                                                                                                                                                                                                                 |
 
-掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算、備援與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽、`llm_client.rs` 的連線時限、`overlay.rs` 的備援提示與標記、`lib.rs` 的初始化、`--polish` 指令、更新外掛與選單的「檢查更新...」、`settings.rs` 的預設值。
+掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算、備援與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽、`llm_client.rs` 的連線時限、`shortcut/mod.rs` 的備援模型清單、`overlay.rs` 的備援提示與標記、`lib.rs` 的初始化、`--polish` 指令、更新外掛與選單的「檢查更新...」、`settings.rs` 的預設值。
 
 相對 Handy 移除的：24 個介面語言（只留英文與繁中）、Windows / Linux 打包、Handy 的更新畫面（改成 `update.rs` 的原生提示，更新來源是本專案的 GitHub release）、新版本說明彈窗、捐款按鈕、上游 CI 與開發文件。不定期跟上游同步，需要時挑單一修正搬過來。
 

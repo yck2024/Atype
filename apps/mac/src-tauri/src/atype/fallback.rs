@@ -12,11 +12,12 @@
 //! `docs/adr/0003-llm-fallback.md`.
 
 use super::config::AtypeConfig;
-use crate::settings::{AppSettings, APPLE_INTELLIGENCE_PROVIDER_ID};
+use crate::settings::{AppSettings, PostProcessProvider, APPLE_INTELLIGENCE_PROVIDER_ID};
 use chrono::NaiveDate;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -32,7 +33,8 @@ const MAX_MAIN_WAIT: Duration = Duration::from_secs(4);
 const MAX_CONNECT: Duration = Duration::from_secs(1);
 
 /// The fallback in `atype.json`. The address and key are the ones stored for
-/// that provider; it may be the main provider with another model.
+/// that provider unless the fallback has its own ([`use_own_endpoint`]); it
+/// may be the main provider with another model.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Type)]
 #[serde(default)]
 pub struct LlmFallback {
@@ -71,6 +73,38 @@ impl LlmFallback {
             .post_process_models
             .insert(fallback.provider_id, fallback.model);
         Some(settings)
+    }
+}
+
+/// Whether the address of `provider` can be edited.
+pub fn address_editable(provider: &PostProcessProvider) -> bool {
+    provider.allow_base_url_edit || provider.id == "custom"
+}
+
+/// Put the fallback's own address and key for `provider`, as far as it has
+/// them, into `settings`: a copy made for a call to the fallback, never the
+/// main model's. The saved key is meant for the saved address, so it is not
+/// sent to an address of the fallback's own.
+pub fn use_own_endpoint(settings: &mut AppSettings, cfg: &AtypeConfig, provider: &str) {
+    let own = |values: &HashMap<String, String>| {
+        values
+            .get(provider)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(url) = own(&cfg.llm_fallback_base_urls) {
+        if let Some(saved) = settings
+            .post_process_provider_mut(provider)
+            .filter(|p| address_editable(p))
+        {
+            saved.base_url = url;
+            settings.post_process_api_keys.remove(provider);
+        }
+    }
+    if let Some(key) = own(&cfg.llm_fallback_api_keys) {
+        settings
+            .post_process_api_keys
+            .insert(provider.to_string(), key);
     }
 }
 
@@ -194,10 +228,12 @@ pub async fn rewrite(
     budget: Duration,
     today: NaiveDate,
 ) -> Option<String> {
-    let Some(fallback) = cfg.llm_fallback.as_ref().and_then(|f| f.select(settings)) else {
+    let Some(mut fallback) = cfg.llm_fallback.as_ref().and_then(|f| f.select(settings)) else {
         order.use_main();
         return attempt(settings, text, budget, None).await.ok().flatten();
     };
+    let provider = fallback.post_process_provider_id.clone();
+    use_own_endpoint(&mut fallback, cfg, &provider);
     // Without text or a prompt no model gets called, so nothing failed.
     if text.trim().is_empty() || !has_prompt(settings) {
         return None;
@@ -392,6 +428,7 @@ pub fn finish_overlay(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atype::commands::fallback_models;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -472,20 +509,26 @@ mod tests {
                 continue;
             };
             let head = String::from_utf8_lossy(&data[..end]).to_string();
-            let length: usize = header(&head, "content-length").unwrap().parse().unwrap();
+            let length: usize = header(&head, "content-length").map_or(0, |n| n.parse().unwrap());
             if data.len() >= end + 4 + length {
                 break (head, data[end + 4..end + 4 + length].to_vec());
             }
         };
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body: serde_json::Value = if body.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
+        let path = head.split(' ').nth(1).unwrap().to_string();
         let reply = replies
             .lock()
             .unwrap()
             .iter()
             .find(|(model, _)| body["model"] == *model)
             .map_or(Status(404), |(_, reply)| *reply);
+        let lists_models = path.ends_with("/models");
         seen.lock().unwrap().push(Seen {
-            path: head.split(' ').nth(1).unwrap().to_string(),
+            path,
             authorization: header(&head, "authorization"),
             body,
         });
@@ -493,6 +536,7 @@ mod tests {
             serde_json::json!({ "choices": [{ "message": { "content": text } }] }).to_string()
         };
         let (status, body) = match reply {
+            _ if lists_models => (200, r#"{"data":[{"id":"small"}]}"#.to_string()),
             Hang => {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 return;
@@ -1077,6 +1121,280 @@ mod tests {
         assert_eq!(other.seen()[0].authorization, None);
     }
 
+    fn set_key(settings: &mut AppSettings, provider: &str, key: &str) {
+        settings
+            .post_process_api_keys
+            .insert(provider.to_string(), key.to_string());
+    }
+
+    /// `backup` with its own key for some providers.
+    fn config_with_keys(backup: &LlmFallback, keys: &[(&str, &str)]) -> AtypeConfig {
+        let mut cfg = config(Some(backup));
+        for (provider, key) in keys {
+            cfg.llm_fallback_api_keys
+                .insert(provider.to_string(), key.to_string());
+        }
+        cfg
+    }
+
+    /// The model and key of every request.
+    fn keys(server: &Server) -> Vec<(String, Option<String>)> {
+        server
+            .seen()
+            .into_iter()
+            .map(|r| {
+                (
+                    r.body["model"].as_str().unwrap().to_string(),
+                    r.authorization,
+                )
+            })
+            .collect()
+    }
+
+    fn sent(model: &str, key: &str) -> (String, Option<String>) {
+        (model.to_string(), Some(format!("Bearer {key}")))
+    }
+
+    /// One provider and address, two keys, in both orders.
+    #[tokio::test]
+    async fn the_fallback_key_never_reaches_the_main_model() {
+        let server = Server::start(BIG_DOWN).await;
+        let mut settings = settings("cliproxy", &server.url, "big");
+        set_key(&mut settings, "cliproxy", "main-key");
+        let cfg = config_with_keys(
+            &fallback("cliproxy", "small"),
+            &[("cliproxy", "fallback-key")],
+        );
+        let order = Order::new();
+        for _ in 0..2 {
+            let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26)).await;
+            assert_eq!(text.as_deref(), Some("from small"));
+        }
+        // Reversed: the fallback fails, so the main model is tried again.
+        server.set(&[("big", Text("from big")), ("small", Status(401))]);
+        let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        assert_eq!(text.as_deref(), Some("from big"));
+        assert_eq!(
+            keys(&server),
+            [
+                sent("big", "main-key"),
+                sent("small", "fallback-key"),
+                sent("small", "fallback-key"),
+                sent("small", "fallback-key"),
+                sent("big", "main-key"),
+            ]
+        );
+        assert_eq!(settings.post_process_api_keys["cliproxy"], "main-key");
+    }
+
+    #[tokio::test]
+    async fn another_provider_takes_the_fallback_key() {
+        let main = Server::start(&[("big", Status(502))]).await;
+        let other = Server::start(&[("small", Text("from small"))]).await;
+        let mut settings = settings("cliproxy", &main.url, "big");
+        set_url(&mut settings, "custom", &other.url);
+        set_key(&mut settings, "cliproxy", "main-key");
+        set_key(&mut settings, "custom", "saved-key");
+        let backup = fallback("custom", "small");
+        let cfg = config_with_keys(&backup, &[("custom", "fallback-key")]);
+        rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        assert_eq!(keys(&main), [sent("big", "main-key")]);
+        assert_eq!(keys(&other), [sent("small", "fallback-key")]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_fallback_key_means_the_saved_one() {
+        let server = Server::start(BIG_DOWN).await;
+        let mut settings = settings("cliproxy", &server.url, "big");
+        set_key(&mut settings, "cliproxy", "saved-key");
+        let backup = fallback("cliproxy", "small");
+        let cfg = config_with_keys(&backup, &[("cliproxy", "  ")]);
+        rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        assert_eq!(
+            keys(&server),
+            [sent("big", "saved-key"), sent("small", "saved-key")]
+        );
+    }
+
+    /// Keys are per provider: another one never gets the first one's.
+    #[tokio::test]
+    async fn changing_the_fallback_provider_leaves_the_key_behind() {
+        let main = Server::start(&[("big", Status(502))]).await;
+        let other = Server::start(&[("small", Text("from small"))]).await;
+        let mut settings = settings("cliproxy", &main.url, "big");
+        set_url(&mut settings, "custom", &other.url);
+        set_url(&mut settings, "gemini", &other.url);
+        set_key(&mut settings, "gemini", "saved-key");
+        let own = [("cliproxy", "fallback-key")];
+        for provider in ["custom", "gemini"] {
+            let cfg = config_with_keys(&fallback(provider, "small"), &own);
+            rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        }
+        assert_eq!(
+            keys(&other),
+            [("small".to_string(), None), sent("small", "saved-key")]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fallback_model_list_is_asked_with_the_fallback_key() {
+        let server = Server::start(&[]).await;
+        let mut settings = settings("cliproxy", &server.url, "big");
+        set_key(&mut settings, "cliproxy", "main-key");
+        let backup = fallback("cliproxy", "small");
+        for own in [vec![("cliproxy", "fallback-key")], vec![]] {
+            let cfg = config_with_keys(&backup, &own);
+            let models = fallback_models(settings.clone(), &cfg, "cliproxy").await;
+            assert_eq!(models, Ok(vec!["small".to_string()]));
+        }
+        let seen: Vec<_> = server
+            .seen()
+            .into_iter()
+            .map(|r| (r.path, r.authorization.unwrap()))
+            .collect();
+        let asked = |key: &str| ("/v1/models".to_string(), format!("Bearer {key}"));
+        assert_eq!(seen, [asked("fallback-key"), asked("main-key")]);
+    }
+
+    /// A public proxy address is called once the fallback has its own key.
+    #[tokio::test]
+    async fn the_fallback_key_opens_a_public_proxy_address() {
+        let main = Server::start(&[("big", Status(502))]).await;
+        let mut settings = settings("custom", &main.url, "big");
+        // `.invalid` never resolves (RFC 2606).
+        set_url(&mut settings, "cliproxy", "http://proxy.invalid/v1");
+        let backup = fallback("cliproxy", "small");
+
+        let mut selected = backup.select(&settings).unwrap();
+        let cfg = config_with_keys(&backup, &[("cliproxy", "fallback-key")]);
+        use_own_endpoint(&mut selected, &cfg, "cliproxy");
+        // It was sent and could not connect, instead of being held back.
+        assert_eq!(ask(&selected, TEXT, BUDGET, None).await, Err(Failure::Down));
+        let listed = fallback_models(settings.clone(), &config(Some(&backup)), "cliproxy").await;
+        assert!(listed.unwrap_err().starts_with("API key is required"));
+    }
+
+    /// `cfg` with the fallback's own address for `provider`.
+    fn own_url(mut cfg: AtypeConfig, provider: &str, url: &str) -> AtypeConfig {
+        cfg.llm_fallback_base_urls
+            .insert(provider.to_string(), url.to_string());
+        cfg
+    }
+
+    /// One provider, two addresses with a server each, two keys.
+    #[tokio::test]
+    async fn the_fallback_address_gets_only_the_fallback_key() {
+        let main = Server::start(&[("big", Status(502))]).await;
+        let other = Server::start(&[("small", Text("from small"))]).await;
+        let mut settings = settings("cliproxy", &main.url, "big");
+        set_key(&mut settings, "cliproxy", "main-key");
+        let backup = fallback("cliproxy", "small");
+        let cfg = config_with_keys(&backup, &[("cliproxy", "fallback-key")]);
+        let cfg = own_url(cfg, "cliproxy", &other.url);
+        let order = Order::new();
+        let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        assert_eq!(text.as_deref(), Some("from small"));
+        assert_eq!(keys(&main), [sent("big", "main-key")]);
+        assert_eq!(keys(&other), [sent("small", "fallback-key")]);
+        // The main model's address is untouched.
+        assert_eq!(
+            settings.post_process_provider("cliproxy").unwrap().base_url,
+            main.url
+        );
+    }
+
+    #[tokio::test]
+    async fn the_saved_key_is_not_sent_to_the_fallback_address() {
+        let main = Server::start(&[("big", Status(502))]).await;
+        let other = Server::start(&[("small", Text("from small"))]).await;
+        let mut settings = settings("cliproxy", &main.url, "big");
+        set_key(&mut settings, "cliproxy", "main-key");
+        let cfg = own_url(
+            config(Some(&fallback("cliproxy", "small"))),
+            "cliproxy",
+            &other.url,
+        );
+        let text = rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        assert_eq!(text.as_deref(), Some("from small"));
+        assert_eq!(keys(&other), [("small".to_string(), None)]);
+
+        let listed = fallback_models(settings.clone(), &cfg, "cliproxy").await;
+        assert_eq!(listed, Ok(vec!["small".to_string()]));
+        let list = other.seen().pop().unwrap();
+        assert_eq!(
+            (list.path.as_str(), list.authorization),
+            ("/v1/models", None)
+        );
+        assert_eq!(main.models(), ["big"]);
+    }
+
+    /// An empty field, and an address for another provider or for one that
+    /// cannot be edited, leave the saved address and key.
+    #[tokio::test]
+    async fn the_fallback_address_is_per_provider_and_optional() {
+        let saved = Server::start(BIG_DOWN).await;
+        let other = Server::start(&[]).await;
+        let mut settings = settings("cliproxy", &saved.url, "big");
+        set_url(&mut settings, "gemini", &saved.url);
+        set_key(&mut settings, "cliproxy", "main-key");
+        set_key(&mut settings, "gemini", "saved-key");
+        for (provider, address_of, url) in [
+            ("cliproxy", "cliproxy", "  "),
+            ("cliproxy", "custom", other.url.as_str()),
+            ("gemini", "gemini", other.url.as_str()),
+        ] {
+            let cfg = own_url(config(Some(&fallback(provider, "small"))), address_of, url);
+            let text = rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+            assert_eq!(
+                text.as_deref(),
+                Some("from small"),
+                "{provider} {address_of}"
+            );
+        }
+        assert!(other.seen().is_empty());
+        assert_eq!(
+            keys(&saved),
+            [
+                sent("big", "main-key"),
+                sent("small", "main-key"),
+                sent("big", "main-key"),
+                sent("small", "main-key"),
+                sent("big", "main-key"),
+                sent("small", "saved-key"),
+            ]
+        );
+    }
+
+    /// The rule for a public proxy address judges the fallback's own one.
+    #[tokio::test]
+    async fn a_public_fallback_address_needs_the_fallback_key() {
+        let main = Server::start(&[("big", Status(502))]).await;
+        let mut settings = settings("cliproxy", &main.url, "big");
+        set_key(&mut settings, "cliproxy", "main-key");
+        let backup = fallback("cliproxy", "small");
+        // `.invalid` never resolves (RFC 2606).
+        let cfg = own_url(config(Some(&backup)), "cliproxy", "http://proxy.invalid/v1");
+        let mut selected = backup.select(&settings).unwrap();
+        use_own_endpoint(&mut selected, &cfg, "cliproxy");
+        assert_eq!(
+            ask(&selected, TEXT, BUDGET, None).await,
+            Err(Failure::NotDown)
+        );
+        let listed = fallback_models(settings, &cfg, "cliproxy").await;
+        assert!(listed.unwrap_err().starts_with("API key is required"));
+    }
+
+    #[test]
+    fn debug_output_redacts_the_fallback_keys() {
+        let cfg = config_with_keys(
+            &fallback("cliproxy", "small"),
+            &[("cliproxy", "fallback-key")],
+        );
+        let out = format!("{cfg:?}");
+        assert!(!out.contains("fallback-key"), "{out}");
+        assert!(out.contains("[REDACTED]"));
+    }
+
     #[tokio::test]
     async fn a_public_proxy_address_without_a_key_is_refused_as_fallback_too() {
         let main = Server::start(&[("big", Status(502))]).await;
@@ -1114,6 +1432,8 @@ mod tests {
         let old = r#"{"zh_post_enabled": true, "llm_timeout_ms": 2500, "live_preview": false}"#;
         let cfg: AtypeConfig = serde_json::from_str(old).unwrap();
         assert_eq!(cfg.llm_fallback, None);
+        assert!(cfg.llm_fallback_api_keys.is_empty());
+        assert!(cfg.llm_fallback_base_urls.is_empty());
         assert!(!cfg.live_preview);
 
         let cfg = AtypeConfig {

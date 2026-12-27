@@ -599,7 +599,15 @@
       "fallback": {
         "title": "Fallback",
         "none": "None",
-        "description": "Used when the model above fails or is too slow. After a failure or a 4-second wait it is asked first until you switch back, restart or the day ends. It uses that provider's address and key.",
+        "description": "Used when the model above fails or is too slow. After a failure or a 4-second wait it is asked first until you switch back, restart or the day ends.",
+        "apiKey": "Fallback API key",
+        "apiKeyCliProxy": "Fallback proxy API key",
+        "apiKeyDescription": "Used by the fallback only, kept per provider. Leave it empty to use the key saved for that provider; with a fallback address of its own, the saved key is not sent there.",
+        "apiKeyPlaceholder": "Empty: that provider's saved key",
+        "apiKeyPlaceholderOwnUrl": "Empty: no key is sent",
+        "baseUrl": "Fallback base URL",
+        "baseUrlDescription": "Used by the fallback only, kept per provider. Leave it empty to use the address saved for that provider.",
+        "baseUrlPlaceholder": "Empty: that provider's saved address",
         "model": "Fallback model",
         "modelDescription": "The fallback stays off until a model is picked."
       },

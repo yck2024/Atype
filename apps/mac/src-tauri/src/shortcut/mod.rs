@@ -1253,8 +1253,15 @@ pub async fn fetch_post_process_models(
     app: AppHandle,
     provider_id: String,
 ) -> Result<Vec<String>, String> {
-    let settings = settings::get_settings(&app);
+    fetch_models_for(&settings::get_settings(&app), &provider_id).await
+}
 
+/// Atype: the model list with the keys in `settings`, so the LLM fallback can
+/// ask with its own.
+pub(crate) async fn fetch_models_for(
+    settings: &settings::AppSettings,
+    provider_id: &str,
+) -> Result<Vec<String>, String> {
     // Find the provider
     let provider = settings
         .post_process_providers
@@ -1277,7 +1284,7 @@ pub async fn fetch_post_process_models(
     // Get API key
     let api_key = settings
         .post_process_api_keys
-        .get(&provider_id)
+        .get(provider_id)
         .cloned()
         .unwrap_or_default();
 
