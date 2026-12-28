@@ -69,12 +69,15 @@ export const MainWaitRow: React.FC = () => {
 
   const clamp = (seconds: number) =>
     Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, Math.round(seconds)));
-  // An emptied or unreadable field keeps the number it had.
-  const commit = () => {
-    if (draft === undefined) return;
-    const typed = draft.trim() === "" ? NaN : Number(draft);
-    void save(Number.isFinite(typed) ? clamp(typed) : wait);
+  // What the field says; an emptied or unreadable one keeps the number it had.
+  const shown = () => {
+    const typed = draft?.trim() ? Number(draft) : NaN;
+    return Number.isFinite(typed) ? clamp(typed) : wait;
   };
+  const commit = () => {
+    if (draft !== undefined) void save(shown());
+  };
+  const step = (by: number) => void save(clamp((shown() ?? 0) + by));
 
   return (
     <SettingContainer
@@ -105,7 +108,7 @@ export const MainWaitRow: React.FC = () => {
             <StepButton
               aria-label={t("settings.postProcessing.fallback.mainWait.less")}
               disabled={wait <= MIN_SECONDS}
-              onClick={() => void save(clamp(wait - 1))}
+              onClick={() => step(-1)}
             >
               <Minus className="h-4 w-4" aria-hidden />
             </StepButton>
@@ -117,16 +120,19 @@ export const MainWaitRow: React.FC = () => {
               value={draft ?? String(wait)}
               onChange={(event) => setDraft(event.target.value)}
               onFocus={(event) => event.target.select()}
+              // WebKit would drop that selection when the click is released,
+              // and typing would add to the old number.
+              onMouseUp={(event) => event.preventDefault()}
               onBlur={commit}
               onKeyDown={(event) => {
                 if (event.key === "Enter") commit();
                 else if (event.key === "Escape") setDraft(undefined);
                 else if (event.key === "ArrowUp") {
                   event.preventDefault();
-                  void save(clamp(wait + 1));
+                  step(1);
                 } else if (event.key === "ArrowDown") {
                   event.preventDefault();
-                  void save(clamp(wait - 1));
+                  step(-1);
                 }
               }}
               className="w-14 !text-center tabular-nums"
@@ -134,7 +140,7 @@ export const MainWaitRow: React.FC = () => {
             <StepButton
               aria-label={t("settings.postProcessing.fallback.mainWait.more")}
               disabled={wait >= MAX_SECONDS}
-              onClick={() => void save(clamp(wait + 1))}
+              onClick={() => step(1)}
             >
               <Plus className="h-4 w-4" aria-hidden />
             </StepButton>
