@@ -474,7 +474,8 @@ fn summarise(attempts: &[LlmAttempt]) -> LlmPatterns {
         .filter(|a| a.role == Role::Main && was_asked(a))
         .collect();
     let mut durations = Vec::new();
-    let mut reasons: HashMap<&'static str, (ErrorKind, HashMap<Option<u16>, u32>)> = HashMap::new();
+    // Each HTTP status is its own reason, so a count never mixes them.
+    let mut reasons: HashMap<(&'static str, Option<u16>), (ErrorKind, u32)> = HashMap::new();
     let mut groups: HashMap<(&'static str, u32), Vec<&LlmAttempt>> = HashMap::new();
     for a in &main {
         result.main.tries += 1;
@@ -485,12 +486,10 @@ fn summarise(attempts: &[LlmAttempt]) -> LlmPatterns {
             }
             Some(error) => {
                 result.failures += 1;
-                *reasons
-                    .entry(error.word())
-                    .or_insert_with(|| (error, HashMap::new()))
-                    .1
-                    .entry(a.http_status)
-                    .or_default() += 1;
+                reasons
+                    .entry((error.word(), a.http_status))
+                    .or_insert((error, 0))
+                    .1 += 1;
             }
         }
         groups
@@ -512,17 +511,10 @@ fn summarise(attempts: &[LlmAttempt]) -> LlmPatterns {
     if result.failures >= MIN_FAILURES {
         result.top_failure = reasons
             .into_iter()
-            .map(|(word, (error, statuses))| {
-                let count: u32 = statuses.values().sum();
-                // The most frequent status; the larger one on a tie.
-                let status = statuses
-                    .into_iter()
-                    .max_by_key(|(status, n)| (*n, *status))
-                    .and_then(|(status, _)| status);
-                (word, error, status, count)
+            .max_by_key(|((word, status), (_, count))| {
+                (*count, std::cmp::Reverse(*word), *status)
             })
-            .max_by_key(|(word, _, _, count)| (*count, std::cmp::Reverse(*word)))
-            .map(|(_, error, http_status, count)| TopFailure {
+            .map(|((_, http_status), (error, count))| TopFailure {
                 error,
                 http_status,
                 count,
@@ -602,7 +594,8 @@ mod tests {
         let two = summarise(&attempts);
         assert_eq!((two.failures, two.top_failure), (2, None));
 
-        for (i, status) in [(2, 502), (3, 502), (4, 503)] {
+        // Each status is its own reason: a 401 or 503 is never counted as 502.
+        for (i, status) in [(2, 502), (3, 502), (4, 502), (5, 503), (6, 401)] {
             let mut a = attempt(i, Role::Main, Some(ErrorKind::Http));
             a.http_status = Some(status);
             attempts.push(a);
