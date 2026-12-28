@@ -511,9 +511,7 @@ fn summarise(attempts: &[LlmAttempt]) -> LlmPatterns {
     if result.failures >= MIN_FAILURES {
         result.top_failure = reasons
             .into_iter()
-            .max_by_key(|((word, status), (_, count))| {
-                (*count, std::cmp::Reverse(*word), *status)
-            })
+            .max_by_key(|((word, status), (_, count))| (*count, std::cmp::Reverse(*word), *status))
             .map(|((_, http_status), (error, count))| TopFailure {
                 error,
                 http_status,
