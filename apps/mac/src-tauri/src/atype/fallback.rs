@@ -772,7 +772,13 @@ mod tests {
             let started = Instant::now();
             let text = run(&settings, Some(&fallback("cliproxy", "small"))).await;
             assert_eq!(text.as_deref(), Some("from small"), "status {status}");
-            assert_eq!(server.models(), ["big", "small"]);
+            // A 400 is first tried again without the no-thinking field.
+            let asked: &[&str] = if status == 400 {
+                &["big", "big", "small"]
+            } else {
+                &["big", "small"]
+            };
+            assert_eq!(server.models(), asked, "status {status}");
             assert!(started.elapsed() < BUDGET);
         }
     }
@@ -1139,6 +1145,7 @@ mod tests {
             "model": "big",
             "messages": [{ "role": "user", "content": prompt.replace("${output}", TEXT) }],
             "stream": false,
+            "reasoning_effort": "none",
         });
         assert!(server.seen().iter().all(|r| r.body == expected));
 
@@ -1171,6 +1178,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn main_and_fallback_are_both_asked_not_to_think() {
+        let server = Server::start(BIG_DOWN).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let text = run(&settings, Some(&fallback("cliproxy", "small"))).await;
+        assert_eq!(text.as_deref(), Some("from small"));
+        assert!(server.models().contains(&"big".to_string()));
+        assert!(server
+            .seen()
+            .iter()
+            .all(|r| r.body["reasoning_effort"] == "none"));
     }
 
     #[tokio::test]

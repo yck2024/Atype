@@ -215,13 +215,7 @@ pub(crate) async fn post_process_transcription(
         return None;
     }
 
-    // Ask these providers to skip reasoning/thinking — post-processing rarely
-    // benefits from it and it adds seconds of latency. llm_client picks the
-    // field the endpoint understands and retries without it if rejected.
-    let options = crate::llm_client::ChatOptions {
-        disable_reasoning: matches!(provider.id.as_str(), "custom" | "openrouter"),
-        connect_timeout,
-    };
+    let options = crate::llm_client::ChatOptions { connect_timeout };
 
     if provider.supports_structured_output {
         debug!("Using structured outputs for provider '{}'", provider.id);
