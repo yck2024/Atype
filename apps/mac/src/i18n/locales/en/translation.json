@@ -719,7 +719,7 @@
           "tooFew": "{{model}}: {{tries}} of {{min}} tries needed to show a rate",
           "noCalls": "No AI calls with {{model}} in the last {{days}} days",
           "noModel": "No main AI model is chosen",
-          "fallbackShort": "fallback answered {{answered}} of {{calls}}",
+          "fallbackShort": "{{answered}} of {{calls}} clean-ups were answered by the fallback",
           "mainAnswered": "Main model answered",
           "usualTime": "Usual time when it answered",
           "seconds": "{{seconds}} s",
@@ -727,7 +727,7 @@
           "fallbackOf": "{{answered}} of {{calls}}",
           "notAsked_one": "(main not asked {{count}} time: it had just failed)",
           "notAsked_other": "(main not asked {{count}} times: it had just failed)",
-          "topFailure": "Most common failure",
+          "topFailure": "Main model's most common failure",
           "topFailureValue": "{{reason}} ({{count}} of {{failures}})",
           "noFailures": "no failures",
           "fewFailures_one": "{{count}} failure, too few to say",
@@ -735,7 +735,7 @@
           "of": "{{answered}} of {{tries}} ({{percent}}%)",
           "needTries": "needs {{min}} tries ({{tries}} so far)",
           "needAnswers": "needs {{min}} answers ({{answered}} so far)",
-          "byLength": "Answered, by text length ({{path}}, {{seconds}} s limit)",
+          "byLength": "Answered, by text length ({{path}} only, {{seconds}} s limit)",
           "short": "Short (up to 50 characters)",
           "medium": "Medium (51–200)",
           "long": "Long (over 200)",
@@ -743,10 +743,13 @@
           "privacy": "Numbers only, no words. Kept 30 days after an entry is deleted.",
           "historyOff": "History is off: only these numbers are kept, no words.",
           "clear": "Clear these numbers",
-          "confirm": "Start over?",
+          "confirm": "This cannot be undone. Clear?",
           "confirmYes": "Clear",
-          "clearError": "Could not clear the numbers."
-        }
+          "clearError": "Could not clear the numbers.",
+          "cleared": "Numbers cleared. They start again with the next AI clean-up."
+        },
+        "misheardFromRaw": "The dictionary works on what was heard: select the misheard words here, then press the book button again.",
+        "earlierProblem": "an earlier try had a problem"
       }
     },
     "debug": {

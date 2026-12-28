@@ -1436,7 +1436,7 @@ export type HistoryUpdatePayload = { action: "added"; entry: HistoryEntry } | { 
  * Atype: the LLM attempts of an entry were saved. Not `updated`, which the
  * second brain would archive again.
  */
-{ action: "annotated"; entry: HistoryEntry }
+{ action: "annotated"; entry: HistoryEntry | null }
 /**
  * Result of changing keyboard implementation
  */

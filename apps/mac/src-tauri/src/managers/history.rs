@@ -56,13 +56,16 @@ pub(crate) static MIGRATIONS: &[M] = &[
             budget_ms INTEGER NOT NULL,
             main_provider_id TEXT NOT NULL,
             main_model TEXT NOT NULL,
-            counted BOOLEAN NOT NULL DEFAULT 1
+            counted BOOLEAN NOT NULL DEFAULT 1,
+            orphaned_at INTEGER
         );
         CREATE INDEX llm_attempts_entry ON llm_attempts (entry_id);
         CREATE TRIGGER llm_attempts_entry_deleted AFTER DELETE ON transcription_history
         BEGIN
             DELETE FROM llm_attempts WHERE entry_id = OLD.id AND counted = 0;
-            UPDATE llm_attempts SET entry_id = NULL WHERE entry_id = OLD.id;
+            UPDATE llm_attempts
+            SET entry_id = NULL, orphaned_at = CAST(strftime('%s', 'now') AS INTEGER)
+            WHERE entry_id = OLD.id;
         END;",
     ),
 ];
@@ -100,7 +103,7 @@ pub enum HistoryUpdatePayload {
     /// Atype: the LLM attempts of an entry were saved. Not `updated`, which the
     /// second brain would archive again.
     #[serde(rename = "annotated")]
-    Annotated { entry: HistoryEntry },
+    Annotated { entry: Option<HistoryEntry> },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -450,12 +453,12 @@ impl HistoryManager {
             }
         };
         match save() {
-            Ok(Some(entry)) => {
+            // Also without an entry: the patterns changed.
+            Ok(entry) => {
                 if let Err(e) = (HistoryUpdatePayload::Annotated { entry }).emit(&self.app_handle) {
                     error!("Failed to emit history-updated event: {}", e);
                 }
             }
-            Ok(None) => {}
             Err(e) => warn!("Atype: could not save the LLM attempts: {e}"),
         }
     }
@@ -473,6 +476,14 @@ impl HistoryManager {
     }
 
     pub fn cleanup_old_entries(&self) -> Result<()> {
+        // Atype: old numbers expire also while the AI step is off.
+        let purged = self
+            .get_connection()
+            .and_then(|conn| Ok(attempts::purge(&conn, Utc::now().timestamp())?));
+        if let Err(e) = purged {
+            warn!("Atype: could not purge old LLM numbers: {e}");
+        }
+
         let retention_period = crate::settings::get_recording_retention_period(&self.app_handle);
 
         match retention_period {
@@ -931,30 +942,34 @@ mod tests {
     }
 
     #[test]
-    fn numbers_without_an_entry_last_30_days() {
+    fn numbers_last_30_days_after_their_entry_is_gone() {
+        const DAY: i64 = 24 * 60 * 60;
         let mut conn = setup_conn();
         let now = Utc::now().timestamp();
         insert_entry(&conn, 100, "kept", None);
         let kept = conn.last_insert_rowid();
         let save = |conn: &mut Connection, entry: Option<i64>, age_days: i64| {
             let mut call = call("text", None, Role::Main);
-            call.attempts[0].timestamp = now - age_days * 24 * 60 * 60;
+            call.attempts[0].timestamp = now - age_days * DAY;
             attempts::insert(conn, entry, &call).unwrap();
         };
+        // An old saved entry, and calls that never had an entry to go with
+        // (cancelled, or history kept off: the entry is gone before the write).
         save(&mut conn, Some(kept), 400);
         save(&mut conn, None, 29);
         save(&mut conn, None, 31);
-        // An entry that was gone before the write (history kept off).
         save(&mut conn, Some(9999), 1);
 
         attempts::purge(&conn, now).unwrap();
         assert_eq!(attempt_rows(&conn), [(Some(kept), 1), (None, 1), (None, 1)]);
 
-        // Once the old entry goes, so does its old row.
+        // Deleting the old entry starts its 30 days, it does not end them.
         conn.execute("DELETE FROM transcription_history", [])
             .unwrap();
-        attempts::purge(&conn, now).unwrap();
+        attempts::purge(&conn, now + 29 * DAY).unwrap();
         assert_eq!(attempt_rows(&conn), [(None, 1), (None, 1)]);
+        attempts::purge(&conn, now + 31 * DAY).unwrap();
+        assert!(attempt_rows(&conn).is_empty());
     }
 
     #[test]

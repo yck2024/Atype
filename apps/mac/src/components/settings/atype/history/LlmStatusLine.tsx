@@ -22,17 +22,25 @@ const LOOK = {
 } as const;
 
 export const LlmStatusLine: React.FC<{
-  status: LlmStatus;
+  status: LlmStatus | null;
   redone: boolean;
-}> = ({ status, redone }) => {
+  /** An earlier call of the entry failed or fell back. */
+  earlierProblem: boolean;
+}> = ({ status, redone, earlierProblem }) => {
   const { t } = useTranslation();
-  const { Icon, icon, text } = LOOK[status.kind];
+  // Without a current status only an earlier problem is worth a line.
+  if (!status && !earlierProblem) return <span />;
+  const { Icon, icon, text } = LOOK[status?.kind ?? "answeredAfterFallback"];
+  const words = [
+    status && statusText(t, status, redone),
+    earlierProblem && t("settings.history.ai.earlierProblem"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <p className={`flex min-w-0 items-start gap-1.5 text-xs ${text}`}>
       <Icon className={`mt-1 h-3.5 w-3.5 shrink-0 ${icon}`} aria-hidden />
-      <span className="min-w-0 break-words leading-5">
-        {statusText(t, status, redone)}
-      </span>
+      <span className="min-w-0 break-words leading-5">{words}</span>
     </p>
   );
 };

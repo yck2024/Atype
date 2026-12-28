@@ -85,7 +85,9 @@ export const LlmPatterns: React.FC = () => {
   const clear = async () => {
     setConfirming(false);
     const result = await commands.clearLlmPatterns();
-    if (result.status !== "ok") {
+    if (result.status === "ok") {
+      toast.success(t("settings.history.ai.patterns.cleared"));
+    } else {
       toast.error(t("settings.history.ai.patterns.clearError"));
     }
     load();
@@ -281,6 +283,7 @@ export const LlmPatterns: React.FC = () => {
                 <Button
                   variant="secondary"
                   size="sm"
+                  autoFocus
                   onClick={() => setConfirming(false)}
                 >
                   {t("settings.history.misheardCancel")}

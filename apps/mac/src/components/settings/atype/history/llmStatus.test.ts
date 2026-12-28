@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import type { HistoryEntry, LlmAttempt } from "@/bindings";
 import {
+  applyHistoryEvent,
   entryCalls,
   entryTexts,
+  hadEarlierProblem,
   isProblem,
   llmStatus,
   seconds,
@@ -98,5 +100,28 @@ assert.equal(seconds(3), "<0.1");
 assert.equal(seconds(1340), "1.3");
 assert.equal(seconds(4000), "4");
 assert.equal(seconds(12400), "12");
+
+assert.equal(hadEarlierProblem(redone), true);
+assert.equal(hadEarlierProblem(entry([failedMain])), false);
+
+// Live events. A new entry waits under "Problems only".
+const ids = (list: HistoryEntry[]) => list.map((e) => e.id);
+const fine = entry([main], { id: 5 });
+const bad = entry([failedMain], { id: 3 });
+const listed = [entry([failedMain], { id: 4 }), entry([], { id: 2 })];
+const added = { action: "added", entry: fine } as const;
+assert.deepEqual(ids(applyHistoryEvent(listed, added, false)), [5, 4, 2]);
+assert.deepEqual(ids(applyHistoryEvent(listed, added, true)), [4, 2]);
+const annotated = (e: HistoryEntry | null) =>
+  ({ action: "annotated", entry: e }) as const;
+assert.deepEqual(
+  ids(applyHistoryEvent(listed, annotated(bad), true)),
+  [4, 3, 2],
+);
+assert.deepEqual(ids(applyHistoryEvent(listed, annotated(fine), true)), [4, 2]);
+assert.deepEqual(ids(applyHistoryEvent(listed, annotated(bad), false)), [4, 2]);
+assert.equal(applyHistoryEvent(listed, annotated(null), true), listed);
+const changed = entry([main], { id: 2 });
+assert.equal(applyHistoryEvent(listed, annotated(changed), false)[1], changed);
 
 console.log("llmStatus: all assertions passed");

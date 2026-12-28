@@ -715,11 +715,11 @@
           "title": "AI 整理穩不穩",
           "range": "統計期間",
           "days": "{{days}} 天",
-          "answered": "{{model}} 回應了 {{tries}} 次中的 {{answered}} 次",
+          "answered": "{{model}}：{{tries}} 次中回應 {{answered}} 次",
           "tooFew": "{{model}}：滿 {{min}} 次才看得出比例，目前 {{tries}} 次",
           "noCalls": "最近 {{days}} 天沒有用 {{model}} 整理過",
           "noModel": "還沒選主要的 AI 模型",
-          "fallbackShort": "備援回應了 {{calls}} 次中的 {{answered}} 次",
+          "fallbackShort": "整理 {{calls}} 次，其中 {{answered}} 次改由備援回應",
           "mainAnswered": "主要模型有回應",
           "usualTime": "有回應時通常花",
           "seconds": "{{seconds}} 秒",
@@ -727,7 +727,7 @@
           "fallbackOf": "{{calls}} 次中的 {{answered}} 次",
           "notAsked_one": "（有 {{count}} 次沒問主要模型：它剛剛沒回應）",
           "notAsked_other": "（有 {{count}} 次沒問主要模型：它剛剛沒回應）",
-          "topFailure": "最常見的失敗原因",
+          "topFailure": "主要模型最常見的失敗原因",
           "topFailureValue": "{{reason}}（{{failures}} 次中的 {{count}} 次）",
           "noFailures": "沒有失敗",
           "fewFailures_one": "失敗 {{count}} 次，還看不出規律",
@@ -735,7 +735,7 @@
           "of": "{{tries}} 次中 {{answered}} 次（{{percent}}%）",
           "needTries": "滿 {{min}} 次才顯示，目前 {{tries}} 次",
           "needAnswers": "滿 {{min}} 次回應才顯示，目前 {{answered}} 次",
-          "byLength": "不同長度的回應比例（{{path}}，上限 {{seconds}} 秒）",
+          "byLength": "不同長度的回應比例（只算「{{path}}」，上限 {{seconds}} 秒）",
           "short": "短（50 字以內）",
           "medium": "中（51–200 字）",
           "long": "長（超過 200 字）",
@@ -743,10 +743,13 @@
           "privacy": "只記數字，不記文字。紀錄刪掉後再保留 30 天。",
           "historyOff": "歷史紀錄已關閉：只留這些數字，不留文字。",
           "clear": "清除這些數字",
-          "confirm": "要重新計算嗎？",
+          "confirm": "清除後無法復原，確定嗎？",
           "confirmYes": "清除",
-          "clearError": "無法清除數字。"
-        }
+          "clearError": "無法清除數字。",
+          "cleared": "數字已清除。下次用 AI 整理後會重新開始計算。"
+        },
+        "misheardFromRaw": "詞典比對的是原話：請在這裡選取聽錯的字，再按一次書本圖示。",
+        "earlierProblem": "之前那次有問題"
       }
     },
     "debug": {

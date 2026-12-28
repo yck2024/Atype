@@ -1,5 +1,9 @@
 // What a history entry says about the AI step. Pure, so it can be tested.
-import type { HistoryEntry, LlmAttempt } from "@/bindings";
+import type {
+  HistoryEntry,
+  HistoryUpdatePayload,
+  LlmAttempt,
+} from "@/bindings";
 
 export type LlmStatus =
   | { kind: "answered"; attempt: LlmAttempt }
@@ -60,9 +64,43 @@ export const llmStatus = (entry: HistoryEntry): LlmStatus | null => {
     : { kind: "answered", attempt: answered };
 };
 
+const failedOrFellBack = (attempts: LlmAttempt[]): boolean =>
+  attempts.some((a) => a.role === "fallback" || a.error !== null);
+
 /** Same rule as the "Problems only" filter in `atype/attempts.rs`. */
 export const isProblem = (entry: HistoryEntry): boolean =>
-  entry.llm_attempts.some((a) => a.role === "fallback" || a.error !== null);
+  failedOrFellBack(entry.llm_attempts);
+
+/** A call other than the one behind the text had a problem. */
+export const hadEarlierProblem = (entry: HistoryEntry): boolean =>
+  entryCalls(entry).some(
+    (c) => c.id !== entry.llm_call_id && failedOrFellBack(c.attempts),
+  );
+
+/**
+ * The listed entries after a live event. Under "Problems only" a new entry
+ * waits for its attempts, which show whether it belongs there. Deleting and
+ * starring are applied by the page itself.
+ */
+export const applyHistoryEvent = (
+  entries: HistoryEntry[],
+  event: HistoryUpdatePayload,
+  problemsOnly: boolean,
+): HistoryEntry[] => {
+  if (event.action === "added") {
+    return problemsOnly ? entries : [event.entry, ...entries];
+  }
+  if (event.action !== "updated" && event.action !== "annotated") {
+    return entries;
+  }
+  const { entry } = event;
+  if (!entry) return entries;
+  if (entries.some((e) => e.id === entry.id)) {
+    return entries.map((e) => (e.id === entry.id ? entry : e));
+  }
+  if (!problemsOnly || !isProblem(entry)) return entries;
+  return [...entries, entry].sort((a, b) => b.id - a.id);
+};
 
 /**
  * The raw transcription and the text that was pasted. `pasted` is `null` when

@@ -28,7 +28,12 @@ import { Input } from "../../ui/Input";
 import { LlmPatterns } from "../atype/history/LlmPatterns";
 import { LlmStatusLine } from "../atype/history/LlmStatusLine";
 import { LlmSteps } from "../atype/history/LlmSteps";
-import { entryTexts, isProblem, llmStatus } from "../atype/history/llmStatus";
+import {
+  applyHistoryEvent,
+  entryTexts,
+  hadEarlierProblem,
+  llmStatus,
+} from "../atype/history/llmStatus";
 import { Segmented } from "../atype/history/Segmented";
 import { copyToClipboard } from "./clipboard";
 
@@ -166,23 +171,8 @@ export const HistorySettings: React.FC = () => {
   useEffect(() => {
     const unlisten = events.historyUpdatePayload.listen((event) => {
       const payload: HistoryUpdatePayload = event.payload;
-      if (payload.action === "added") {
-        // Atype: whether it is a problem shows once its attempts are saved.
-        if (!problemsOnly) setEntries((prev) => [payload.entry, ...prev]);
-      } else if (payload.action === "updated") {
-        setEntries((prev) =>
-          prev.map((e) => (e.id === payload.entry.id ? payload.entry : e)),
-        );
-      } else if (payload.action === "annotated") {
-        const { entry } = payload;
-        setEntries((prev) => {
-          if (prev.some((e) => e.id === entry.id)) {
-            return prev.map((e) => (e.id === entry.id ? entry : e));
-          }
-          if (!problemsOnly || !isProblem(entry)) return prev;
-          return [...prev, entry].sort((a, b) => b.id - a.id);
-        });
-      }
+      // Atype: added, updated, and the LLM attempts of an entry being saved.
+      setEntries((prev) => applyHistoryEvent(prev, payload, problemsOnly));
       // "deleted" and "toggled" are handled by optimistic updates only,
       // so we intentionally ignore them here to avoid double-mutation.
     });
@@ -386,6 +376,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   const showingPasted = view === "pasted" && pasted !== null;
   const shownText = showingPasted ? pasted : raw;
   const status = llmStatus(entry);
+  const earlierProblem = hadEarlierProblem(entry);
   const hasDetails =
     hasTranscription &&
     ((pasted !== null && pasted !== raw) || entry.llm_attempts.length > 0);
@@ -416,7 +407,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
       setOpen(true);
       setView("raw");
       if (!heard || !raw.includes(heard)) {
-        toast.info(t("settings.history.misheardHint"));
+        toast.info(t("settings.history.ai.misheardFromRaw"));
         return;
       }
     }
@@ -571,9 +562,11 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
             options={[
               {
                 value: "pasted",
-                label: entry.redone
-                  ? t("settings.history.ai.view.result")
-                  : t("settings.history.ai.view.pasted"),
+                // Older entries do not say whether this text was pasted.
+                label:
+                  entry.redone || entry.pasted_text === null
+                    ? t("settings.history.ai.view.result")
+                    : t("settings.history.ai.view.pasted"),
               },
               { value: "raw", label: t("settings.history.ai.view.raw") },
             ]}
@@ -617,11 +610,11 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
 
       {!retrying && (status || hasDetails) && (
         <div className="flex items-start justify-between gap-2 -mt-3">
-          {status ? (
-            <LlmStatusLine status={status} redone={entry.redone} />
-          ) : (
-            <span />
-          )}
+          <LlmStatusLine
+            status={status}
+            redone={entry.redone}
+            earlierProblem={earlierProblem}
+          />
           {hasDetails && (
             <button
               type="button"

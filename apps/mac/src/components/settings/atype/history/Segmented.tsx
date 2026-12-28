@@ -20,7 +20,8 @@ export const Segmented = <T extends string | number>({
         key={option.value}
         type="button"
         aria-pressed={value === option.value}
-        onClick={() => onChange(option.value)}
+        // The one already chosen is not a change.
+        onClick={() => option.value !== value && onChange(option.value)}
         className={`rounded px-2 py-0.5 cursor-pointer whitespace-nowrap transition-colors focus-visible:outline focus-visible:outline-logo-primary ${
           value === option.value
             ? "bg-logo-primary/30 font-medium"

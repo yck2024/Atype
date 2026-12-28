@@ -291,10 +291,12 @@ pub fn insert(conn: &mut Connection, entry_id: Option<i64>, call: &Call) -> rusq
             "INSERT INTO llm_attempts (
                 entry_id, call_id, timestamp, provider_id, model, role, position,
                 duration_ms, limit_ms, outcome, error_kind, http_status, chars,
-                path, budget_ms, main_provider_id, main_model
+                path, budget_ms, main_provider_id, main_model, orphaned_at
             ) VALUES (
                 (SELECT id FROM transcription_history WHERE id = ?1),
-                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17
+                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                CASE WHEN EXISTS (SELECT 1 FROM transcription_history WHERE id = ?1)
+                     THEN NULL ELSE ?3 END
             )",
             params![
                 entry_id,
@@ -356,11 +358,10 @@ pub fn for_entry(conn: &Connection, entry_id: i64) -> rusqlite::Result<Vec<LlmAt
 pub const HAS_PROBLEM: &str = "EXISTS (SELECT 1 FROM llm_attempts a WHERE a.entry_id = h.id
     AND (a.role = 'fallback' OR a.outcome != 'answered'))";
 
-/// Drop the numbers of entries that are gone once they are [`KEEP_DAYS`] old.
+/// Drop the numbers whose entry has been gone for [`KEEP_DAYS`] days.
 pub fn purge(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
     conn.execute(
-        "DELETE FROM llm_attempts WHERE timestamp < ?1
-            AND (entry_id IS NULL OR entry_id NOT IN (SELECT id FROM transcription_history))",
+        "DELETE FROM llm_attempts WHERE entry_id IS NULL AND orphaned_at < ?1",
         params![now - KEEP_DAYS * DAY_SECS],
     )
 }
