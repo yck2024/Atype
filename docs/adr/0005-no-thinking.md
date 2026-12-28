@@ -19,7 +19,7 @@
 | Anthropic                     | `thinking: {type: "disabled"}`               | [OpenAI SDK 相容](https://platform.claude.com/docs/en/api/openai-sdk)：`reasoning_effort` 會被忽略                     |
 | 網址是 DeepSeek               | `thinking: {type: "disabled"}`               | [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode)                                                    |
 | Gemini，模型名含 `gemini-2.5` | `reasoning_effort: "none"`                   | [Gemini OpenAI 相容](https://ai.google.dev/gemini-api/docs/openai)                                                     |
-| Gemini，其他模型              | 不送                                         | 同上：Gemini 3 與 4 關不掉                                                                                             |
+| Gemini，其他模型              | `reasoning_effort: "minimal"`                | 同上：Gemini 3 與 4 關不掉，`minimal` 是最低程度                                                                       |
 
 Apple Intelligence 不經過這條路。
 

@@ -58,9 +58,9 @@ impl ReasoningParams {
 
 /// Pick the reasoning-disable request fields an endpoint understands. Atype
 /// only rewrites text, where thinking adds seconds and little else, so every
-/// request asks for none (ADR 0005). Unknown endpoints get the common
-/// OpenAI-style field; if they reject it, the request is retried without it
-/// (see `send_chat_completion_with_schema`).
+/// request asks for none, or the least on offer (ADR 0005). Unknown endpoints
+/// get the common OpenAI-style field; if they reject it, the request is retried
+/// without it (see `send_chat_completion_with_schema`).
 fn reasoning_disable_params(provider: &PostProcessProvider, model: &str) -> ReasoningParams {
     let base_url = provider.base_url.to_lowercase();
     let anthropic = provider.id == "anthropic" || base_url.contains("api.anthropic.com");
@@ -84,13 +84,16 @@ fn reasoning_disable_params(provider: &PostProcessProvider, model: &str) -> Reas
             }),
             ..Default::default()
         }
-    } else if gemini && !model.to_lowercase().contains("gemini-2.5") {
-        // Only 2.5 models can turn thinking off; for the rest, asking would
-        // cost a refused request: https://ai.google.dev/gemini-api/docs/openai
-        ReasoningParams::default()
     } else {
+        // On Gemini only 2.5 models can turn thinking off:
+        // https://ai.google.dev/gemini-api/docs/openai
+        let effort = if gemini && !model.to_lowercase().contains("gemini-2.5") {
+            "minimal"
+        } else {
+            "none"
+        };
         ReasoningParams {
-            reasoning_effort: Some("none".to_string()),
+            reasoning_effort: Some(effort.to_string()),
             ..Default::default()
         }
     }
@@ -804,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn gemini_is_asked_only_for_models_that_can_stop_thinking() {
+    fn gemini_is_asked_for_the_least_thinking_each_model_takes() {
         let base_url = "https://generativelanguage.googleapis.com/v1beta/openai";
         for model in ["gemini-2.5-flash", "models/gemini-2.5-flash-lite"] {
             assert_eq!(
@@ -821,7 +824,7 @@ mod tests {
             for id in ["gemini", "custom"] {
                 assert_eq!(
                     no_thinking(id, base_url, model),
-                    serde_json::json!({}),
+                    serde_json::json!({ "reasoning_effort": "minimal" }),
                     "{id} {model}"
                 );
             }
