@@ -1,6 +1,6 @@
 [package]
 name = "atype"
-version = "0.3.9"
+version = "0.4.0"
 description = "Atype (fork of Handy)"
 authors = ["John Keng", "cjpais (Handy)"]
 edition = "2021"
