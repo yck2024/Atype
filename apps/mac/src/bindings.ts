@@ -1050,6 +1050,25 @@ async setLlmMainWait(seconds: number | null) : Promise<Result<number | null, str
 }
 },
 /**
+ * Whether a main model that is too slow puts the fallback first.
+ */
+async getLlmTimeoutStaysOnFallback() : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_llm_timeout_stays_on_fallback") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setLlmTimeoutStaysOnFallback(stays: boolean) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_timeout_stays_on_fallback", { stays }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * The fallback's own API key for `provider_id`; empty when it has none.
  */
 async getLlmFallbackApiKey(providerId: string) : Promise<Result<string, string>> {
@@ -1380,7 +1399,15 @@ llm_fallback_base_urls: Partial<{ [key in string]: string }>;
  * 2 to 30.
  * Mac only. Edited with `set_llm_main_wait`, not `set_atype_config`.
  */
-llm_main_wait_secs: number | null }
+llm_main_wait_secs: number | null; 
+/**
+ * What a main model that is too slow leads to when a fallback is set:
+ * `false` (also for anything but `true`) = the fallback answers that
+ * dictation only; `true` = it is asked first until the user switches back
+ * (see `atype::fallback`). Mac only. Edited with
+ * `set_llm_timeout_stays_on_fallback`, not `set_atype_config`.
+ */
+llm_timeout_stays_on_fallback: boolean }
 /**
  * [`AtypeConfig`] plus the folder the second brain actually writes to.
  */

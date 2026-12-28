@@ -599,7 +599,7 @@
       "fallback": {
         "title": "Fallback",
         "none": "None",
-        "description": "Used when the model above fails or is too slow. After a failure, or 4 seconds or more with no answer from the main model, it is asked first until you switch back, restart or the day ends.",
+        "description": "Used when the model above fails or is too slow. If the main model cannot be reached or returns an error or nothing, the fallback is asked first until you switch back, restart or the day ends.",
         "apiKey": "Fallback API key",
         "apiKeyCliProxy": "Fallback proxy API key",
         "apiKeyDescription": "Used by the fallback only, kept per provider. Leave it empty to use the key saved for that provider; with a fallback address of its own, the saved key is not sent there.",
@@ -619,6 +619,12 @@
           "less": "One second less",
           "more": "One second more",
           "unit": "seconds ({{min}}–{{max}})"
+        },
+        "mainSlow": {
+          "title": "When the main model is too slow",
+          "once": "Fallback this time only",
+          "stay": "Stay on the fallback",
+          "stayHint": "Press \"Use main model\" to switch back."
         }
       },
       "prompts": {
