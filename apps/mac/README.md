@@ -11,6 +11,7 @@
 1. 到 [Releases](https://github.com/yck2024/Atype/releases/latest) 下載 `Atype-<版本>-macos-arm64.zip`，解壓縮，把 `Atype.app` 拖進「應用程式」。
 2. 打開 Atype。下載的 App 已用開發者的 Developer ID 簽章並通過 Apple 公證；第一次打開時如果 macOS 提示這是從網路下載的 App，按 **「打開」** 就好。
 3. 更新：Atype 會自己檢查新版本（打開後與大約每天一次，錄音中不會打擾）。有新版會跳出「有新版 Atype X.Y.Z」，按 **「立即更新」** 就會下載、驗證簽章、換掉 App 並重新啟動；按「稍後」隔天會再問。也可以從選單列圖示選「檢查更新...」。輔助使用權限通常會保留（見下面「輔助使用權限」）。0.3.5 或更早的版本沒有這個功能，要手動下載一次新版覆蓋 `/Applications/Atype.app`。
+   **注意**：0.4.0 起歷史紀錄會升級，0.3.9 或更舊的版本讀不了升級後的歷史紀錄，也啟動不了（見 [0.4.0 發佈說明](https://github.com/yck2024/Atype/releases/tag/v0.4.0)）。
 
 ### 方式二：自己從原始碼編
 
