@@ -126,6 +126,7 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
     incoming.llm_fallback_api_keys = stored.llm_fallback_api_keys.clone();
     incoming.llm_fallback_base_urls = stored.llm_fallback_base_urls.clone();
     incoming.llm_main_wait_secs = stored.llm_main_wait_secs;
+    incoming.llm_timeout_stays_on_fallback = stored.llm_timeout_stays_on_fallback;
     incoming.short_skip_chars = incoming.short_skip_chars.min(SHORT_SKIP_MAX_CHARS);
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming
@@ -316,6 +317,22 @@ pub fn set_llm_main_wait(app: AppHandle, seconds: Option<u32>) -> Result<Option<
     // The fallback was put first under the old wait.
     super::fallback::switch_to_main(&app);
     Ok(seconds)
+}
+
+/// Whether a main model that is too slow puts the fallback first.
+#[tauri::command]
+#[specta::specta]
+pub fn get_llm_timeout_stays_on_fallback(app: AppHandle) -> Result<bool, String> {
+    config::update(&app, |cfg| cfg.llm_timeout_stays_on_fallback)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_llm_timeout_stays_on_fallback(app: AppHandle, stays: bool) -> Result<bool, String> {
+    config::update(&app, |cfg| cfg.llm_timeout_stays_on_fallback = stays)?;
+    // The fallback was put first under the old choice.
+    super::fallback::switch_to_main(&app);
+    Ok(stays)
 }
 
 /// The fallback's own API key for `provider_id`; empty when it has none.

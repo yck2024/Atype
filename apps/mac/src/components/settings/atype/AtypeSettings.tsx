@@ -51,6 +51,7 @@ const toConfig = (view: AtypeConfigView): AtypeConfig => ({
   llm_fallback_api_keys: {},
   llm_fallback_base_urls: {},
   llm_main_wait_secs: null,
+  llm_timeout_stays_on_fallback: false,
 });
 
 const errorText = (error: unknown) =>
