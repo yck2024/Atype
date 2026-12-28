@@ -98,9 +98,9 @@ pub struct AtypeConfig {
     pub llm_main_wait_secs: Option<u32>,
     /// What a main model that is too slow leads to when a fallback is set:
     /// `false` (also for anything but `true`) = the fallback answers that
-    /// dictation only; `true` = it is asked first until the user switches back
-    /// (see `atype::fallback`). Mac only. Edited with
-    /// `set_llm_timeout_stays_on_fallback`, not `set_atype_config`.
+    /// dictation only; `true` = it is asked first until the user switches back,
+    /// Atype restarts or the day changes (see `atype::fallback`). Mac only.
+    /// Edited with `set_llm_timeout_stays_on_fallback`, not `set_atype_config`.
     #[serde(deserialize_with = "super::fallback::bool_or_off")]
     pub llm_timeout_stays_on_fallback: bool,
 }
