@@ -39,7 +39,11 @@ export const statusText = (
   redone: boolean,
 ): string => {
   const key = "settings.history.ai.status";
-  if (status.kind === "failed" || status.kind === "notSetUp") {
+  if (
+    status.kind === "failed" ||
+    status.kind === "notSetUp" ||
+    status.kind === "empty"
+  ) {
     return t(`${key}.${status.kind}${redone ? "Redone" : ""}`);
   }
   const { attempt } = status;

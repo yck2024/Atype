@@ -1,9 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { commands, events, type LlmPatternsView, type Tries } from "@/bindings";
-import { Button } from "../../../ui/Button";
 import { modelName, reason } from "./labels";
 import { seconds } from "./llmStatus";
 import { Segmented } from "./Segmented";
@@ -49,7 +47,6 @@ export const LlmPatterns: React.FC = () => {
   const [days, setDays] = useState(() =>
     localStorage.getItem(DAYS_KEY) === "30" ? 30 : 7,
   );
-  const [confirming, setConfirming] = useState(false);
 
   const load = useCallback(async () => {
     const result = await commands.getLlmPatterns(days);
@@ -82,17 +79,6 @@ export const LlmPatterns: React.FC = () => {
     localStorage.setItem(DAYS_KEY, String(value));
     setDays(value);
   };
-  const clear = async () => {
-    setConfirming(false);
-    const result = await commands.clearLlmPatterns();
-    if (result.status === "ok") {
-      toast.success(t("settings.history.ai.patterns.cleared"));
-    } else {
-      toast.error(t("settings.history.ai.patterns.clearError"));
-    }
-    load();
-  };
-
   let summary: string;
   if (!model) summary = t("settings.history.ai.patterns.noModel");
   else if (p.calls === 0)
@@ -268,37 +254,11 @@ export const LlmPatterns: React.FC = () => {
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <p className="text-mid-gray">
-              {view.history_off
-                ? t("settings.history.ai.patterns.historyOff")
-                : t("settings.history.ai.patterns.privacy")}
-            </p>
-            {confirming ? (
-              <span className="flex items-center gap-2">
-                <span>{t("settings.history.ai.patterns.confirm")}</span>
-                <Button variant="danger" size="sm" onClick={clear}>
-                  {t("settings.history.ai.patterns.confirmYes")}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  autoFocus
-                  onClick={() => setConfirming(false)}
-                >
-                  {t("settings.history.misheardCancel")}
-                </Button>
-              </span>
-            ) : (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setConfirming(true)}
-              >
-                {t("settings.history.ai.patterns.clear")}
-              </Button>
-            )}
-          </div>
+          <p className="pt-1 text-mid-gray">
+            {view.history_off
+              ? t("settings.history.ai.patterns.historyOff")
+              : t("settings.history.ai.patterns.privacy")}
+          </p>
         </div>
       )}
     </section>

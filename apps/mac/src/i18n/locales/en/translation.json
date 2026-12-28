@@ -709,7 +709,9 @@
           "failed": "AI did not answer; pasted without AI",
           "failedRedone": "AI did not answer; this text is without AI",
           "notSetUp": "AI is not set up; pasted without AI",
-          "notSetUpRedone": "AI is not set up; this text is without AI"
+          "notSetUpRedone": "AI is not set up; this text is without AI",
+          "empty": "The AI returned an empty answer; nothing was pasted",
+          "emptyRedone": "The AI returned an empty answer; this result is empty"
         },
         "patterns": {
           "title": "How the AI has been doing",
@@ -741,12 +743,7 @@
           "long": "Long (over 200)",
           "try30": "Show 30 days for more tries",
           "privacy": "Numbers only, no words. Kept 30 days after an entry is deleted.",
-          "historyOff": "History is off: only these numbers are kept, no words.",
-          "clear": "Clear these numbers",
-          "confirm": "This cannot be undone. Clear?",
-          "confirmYes": "Clear",
-          "clearError": "Could not clear the numbers.",
-          "cleared": "Numbers cleared. They start again with the next AI clean-up."
+          "historyOff": "History is off: only these numbers are kept, no words."
         },
         "misheardFromRaw": "The dictionary works on what was heard: select the misheard words here, then press the book button again.",
         "earlierProblem": "an earlier try had a problem"

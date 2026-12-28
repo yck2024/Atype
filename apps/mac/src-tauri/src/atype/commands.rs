@@ -84,16 +84,6 @@ pub async fn get_llm_patterns(
     })
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn clear_llm_patterns(
-    history_manager: State<'_, Arc<HistoryManager>>,
-) -> Result<(), String> {
-    history_manager
-        .clear_llm_patterns()
-        .map_err(|e| e.to_string())
-}
-
 fn view(app: &AppHandle, cfg: AtypeConfig) -> AtypeConfigView {
     let resolved = config::brain_dir(app, &cfg)
         .map(|p| p.to_string_lossy().to_string())

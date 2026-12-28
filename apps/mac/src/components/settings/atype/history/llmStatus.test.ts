@@ -58,6 +58,12 @@ assert.equal(llmStatus(entry([main], { llm_call_id: null })), null);
 assert.equal(kind([main]), "answered");
 assert.equal(kind([failedMain]), "failed");
 assert.equal(kind([attempt({ error: "not_set_up" })]), "notSetUp");
+const unusable = attempt({ error: "unusable" });
+assert.equal(
+  llmStatus(entry([unusable], { post_processed_text: "" }))?.kind,
+  "empty",
+);
+assert.equal(kind([unusable]), "failed");
 
 const afterMain = llmStatus(entry([failedMain, fallback]));
 assert.equal(afterMain?.kind, "fallback");

@@ -234,11 +234,7 @@ pub async fn rewrite(
     let Some(mut fallback) = cfg.llm_fallback.as_ref().and_then(|f| f.select(settings)) else {
         order.use_main();
         let trial = Trial::new(recorder, Role::Main, budget, None);
-        return attempt(settings, text, &trial)
-            .await
-            .ok()
-            .flatten()
-            .filter(|answer| !answer.trim().is_empty());
+        return attempt(settings, text, &trial).await.ok().flatten();
     };
     let provider = fallback.post_process_provider_id.clone();
     use_own_endpoint(&mut fallback, cfg, &provider);
@@ -366,7 +362,8 @@ async fn attempt(
 fn failure_of(result: &Result<Option<String>, Elapsed>, why: Option<Why>) -> Option<Why> {
     match result {
         Ok(Some(answer)) if !answer.trim().is_empty() => None,
-        Ok(_) => Some(why.unwrap_or((ErrorKind::Unusable, None))),
+        Ok(Some(_)) => Some((ErrorKind::Unusable, None)),
+        Ok(None) => Some(why.unwrap_or((ErrorKind::Unusable, None))),
         // An error status before the time ran out says more than the timeout.
         Err(_) => Some(
             why.filter(|(kind, _)| *kind == ErrorKind::Http)
@@ -1692,10 +1689,10 @@ mod tests {
         assert_eq!(steps(&attempts), [("big", Role::Main, OK, None)]);
         assert_eq!(attempts[0].limit_ms, BUDGET.as_millis() as u32);
 
-        // A blank answer counts as none: the local text gets pasted.
+        // A blank answer is kept as it is (nothing gets pasted) but unusable.
         server.set(&[("big", Text(" "))]);
         let (text, attempts) = recorded(&Order::new(), &settings, None).await;
-        assert_eq!(text, None);
+        assert_eq!(text.as_deref().map(str::trim), Some(""));
         assert_eq!(attempts[0].error, Some(ErrorKind::Unusable));
     }
 
@@ -1779,6 +1776,10 @@ mod tests {
             Some((ErrorKind::Timeout, None))
         );
         assert_eq!(failure_of(&Ok(Some("hi".into())), error_answer), None);
+        assert_eq!(
+            failure_of(&Ok(Some(" ".into())), error_answer),
+            Some((ErrorKind::Unusable, None))
+        );
         assert_eq!(
             failure_of(&Ok(None), None),
             Some((ErrorKind::Unusable, None))

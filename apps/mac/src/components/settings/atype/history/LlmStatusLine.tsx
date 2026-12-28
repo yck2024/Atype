@@ -18,6 +18,7 @@ const LOOK = {
     text: "text-warning",
   },
   failed: { Icon: TriangleAlert, icon: "text-error", text: "text-error" },
+  empty: { Icon: TriangleAlert, icon: "text-error", text: "text-error" },
   notSetUp: { Icon: TriangleAlert, icon: "text-error", text: "text-error" },
 } as const;
 

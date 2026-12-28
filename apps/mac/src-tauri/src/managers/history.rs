@@ -56,13 +56,11 @@ pub(crate) static MIGRATIONS: &[M] = &[
             budget_ms INTEGER NOT NULL,
             main_provider_id TEXT NOT NULL,
             main_model TEXT NOT NULL,
-            counted BOOLEAN NOT NULL DEFAULT 1,
             orphaned_at INTEGER
         );
         CREATE INDEX llm_attempts_entry ON llm_attempts (entry_id);
         CREATE TRIGGER llm_attempts_entry_deleted AFTER DELETE ON transcription_history
         BEGIN
-            DELETE FROM llm_attempts WHERE entry_id = OLD.id AND counted = 0;
             UPDATE llm_attempts
             SET entry_id = NULL, orphaned_at = CAST(strftime('%s', 'now') AS INTEGER)
             WHERE entry_id = OLD.id;
@@ -154,23 +152,12 @@ fn prepare_database(conn: &mut Connection) -> Result<()> {
         debug!("Database already at latest version {}", version_after);
     }
 
-    // Atype: drop old numbers, and rewrite the file so that words deleted
-    // before this start are gone from it.
+    // Atype: drop old numbers.
     if let Err(e) = attempts::purge(conn, Utc::now().timestamp()) {
         warn!("Atype: could not purge old LLM numbers: {e}");
     }
-    if let Err(e) = conn.execute_batch("VACUUM") {
-        warn!("Atype: could not vacuum the history database: {e}");
-    }
 
     Ok(())
-}
-
-/// Atype: deleted words must not linger in free space of the file.
-fn open(db_path: &std::path::Path) -> Result<Connection> {
-    let conn = Connection::open(db_path)?;
-    conn.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
-    Ok(conn)
 }
 
 pub struct HistoryManager {
@@ -274,7 +261,7 @@ impl HistoryManager {
     }
 
     fn get_connection(&self) -> Result<Connection> {
-        open(&self.db_path)
+        Ok(Connection::open(&self.db_path)?)
     }
 
     fn map_history_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
@@ -468,11 +455,6 @@ impl HistoryManager {
         let conn = self.get_connection()?;
         let now = Utc::now().timestamp();
         Ok(attempts::patterns(&conn, provider_id, model, days, now)?)
-    }
-
-    /// Atype: start the patterns over.
-    pub fn clear_llm_patterns(&self) -> Result<()> {
-        Ok(attempts::clear(&self.get_connection()?)?)
     }
 
     pub fn cleanup_old_entries(&self) -> Result<()> {
@@ -848,13 +830,6 @@ mod tests {
         ALTER TABLE transcription_history ADD COLUMN post_process_requested BOOLEAN NOT NULL DEFAULT 0;
         PRAGMA user_version = 4;";
 
-    fn file_contains(path: &std::path::Path, needle: &str) -> bool {
-        std::fs::read(path)
-            .unwrap()
-            .windows(needle.len())
-            .any(|w| w == needle.as_bytes())
-    }
-
     fn call(entry_text: &str, error: Option<ErrorKind>, role: Role) -> Call {
         let recorder = Recorder::new(CallPath::Command);
         let settings = crate::settings::AppSettings::default();
@@ -865,10 +840,11 @@ mod tests {
         recorder.take().expect("one attempt")
     }
 
-    fn attempt_rows(conn: &Connection) -> Vec<(Option<i64>, i64)> {
-        conn.prepare("SELECT entry_id, counted FROM llm_attempts ORDER BY id")
+    /// The entry of each stored attempt.
+    fn attempt_rows(conn: &Connection) -> Vec<Option<i64>> {
+        conn.prepare("SELECT entry_id FROM llm_attempts ORDER BY id")
             .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([], |row| row.get(0))
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
@@ -876,26 +852,16 @@ mod tests {
 
     #[test]
     fn a_0_3_9_database_gains_the_new_fields_and_keeps_its_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.db");
-        {
-            // Written and pruned the way 0.3.9 did it: without secure_delete.
-            let conn = Connection::open(&path).unwrap();
-            conn.query_row("PRAGMA secure_delete = OFF", [], |_| Ok(()))
-                .unwrap();
-            conn.execute_batch(SCHEMA_0_3_9).unwrap();
-            conn.execute_batch(
-                "INSERT INTO transcription_history
-                    (file_name, timestamp, title, transcription_text, post_processed_text, post_process_requested)
-                 VALUES ('a.wav', 100, 't', 'kept words', 'Kept words.', 1),
-                        ('b.wav', 200, 't', 'words-deleted-before-the-upgrade', NULL, 0);
-                 DELETE FROM transcription_history WHERE file_name = 'b.wav';",
-            )
-            .unwrap();
-        }
-        assert!(file_contains(&path, "words-deleted-before-the-upgrade"));
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_0_3_9).unwrap();
+        conn.execute(
+            "INSERT INTO transcription_history
+                (file_name, timestamp, title, transcription_text, post_processed_text, post_process_requested)
+             VALUES ('a.wav', 100, 't', 'kept words', 'Kept words.', 1)",
+            [],
+        )
+        .unwrap();
 
-        let mut conn = open(&path).unwrap();
         prepare_database(&mut conn).unwrap();
 
         let page = HistoryManager::history_page(&conn, None, Some(30), false).unwrap();
@@ -907,38 +873,31 @@ mod tests {
         assert_eq!(entry.llm_call_id, None);
         assert!(!entry.redone);
         assert!(entry.llm_attempts.is_empty());
-        assert!(!file_contains(&path, "words-deleted-before-the-upgrade"));
         // Running it again changes nothing.
         prepare_database(&mut conn).unwrap();
     }
 
     #[test]
-    fn deleting_an_entry_leaves_its_numbers_and_no_text_in_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.db");
-        let mut conn = open(&path).unwrap();
-        prepare_database(&mut conn).unwrap();
-        conn.execute(
-            "INSERT INTO transcription_history
-                (file_name, timestamp, title, transcription_text, post_processed_text,
-                 pasted_text, post_process_prompt)
-             VALUES ('a.wav', 100, 't', 'secret-heard', 'secret-rewritten', 'secret-pasted', 'p')",
-            [],
-        )
-        .unwrap();
+    fn deleting_an_entry_leaves_its_numbers_without_any_text() {
+        let mut conn = setup_conn();
+        insert_entry(&conn, 100, "secret-heard", Some("secret-rewritten"));
         let id = conn.last_insert_rowid();
         attempts::insert(&mut conn, Some(id), &call("secret-sent", None, Role::Main)).unwrap();
-        assert!(file_contains(&path, "secret-heard"));
-        // The numbers never held the text that was sent.
-        assert!(!file_contains(&path, "secret-sent"));
 
         conn.execute("DELETE FROM transcription_history WHERE id = ?1", [id])
             .unwrap();
 
-        for word in ["secret-heard", "secret-rewritten", "secret-pasted"] {
-            assert!(!file_contains(&path, word), "{word}");
-        }
-        assert_eq!(attempt_rows(&conn), [(None, 1)]);
+        let page = HistoryManager::history_page(&conn, None, None, false).unwrap();
+        assert!(page.entries.is_empty());
+        assert_eq!(attempt_rows(&conn), [None]);
+        let stored: Vec<rusqlite::types::Value> = conn
+            .query_row("SELECT * FROM llm_attempts", [], |row| {
+                (0..row.as_ref().column_count())
+                    .map(|i| row.get(i))
+                    .collect()
+            })
+            .unwrap();
+        assert!(!format!("{stored:?}").contains("secret"), "{stored:?}");
     }
 
     #[test]
@@ -961,31 +920,14 @@ mod tests {
         save(&mut conn, Some(9999), 1);
 
         attempts::purge(&conn, now).unwrap();
-        assert_eq!(attempt_rows(&conn), [(Some(kept), 1), (None, 1), (None, 1)]);
+        assert_eq!(attempt_rows(&conn), [Some(kept), None, None]);
 
         // Deleting the old entry starts its 30 days, it does not end them.
         conn.execute("DELETE FROM transcription_history", [])
             .unwrap();
         attempts::purge(&conn, now + 29 * DAY).unwrap();
-        assert_eq!(attempt_rows(&conn), [(None, 1), (None, 1)]);
+        assert_eq!(attempt_rows(&conn), [None, None]);
         attempts::purge(&conn, now + 31 * DAY).unwrap();
-        assert!(attempt_rows(&conn).is_empty());
-    }
-
-    #[test]
-    fn clearing_the_numbers_keeps_the_steps_of_entries_until_they_go() {
-        let mut conn = setup_conn();
-        insert_entry(&conn, 100, "kept", None);
-        let kept = conn.last_insert_rowid();
-        attempts::insert(&mut conn, Some(kept), &call("a", None, Role::Main)).unwrap();
-        attempts::insert(&mut conn, None, &call("b", None, Role::Main)).unwrap();
-
-        attempts::clear(&conn).unwrap();
-        assert_eq!(attempt_rows(&conn), [(Some(kept), 0)]);
-        assert_eq!(attempts::for_entry(&conn, kept).unwrap().len(), 1);
-
-        conn.execute("DELETE FROM transcription_history", [])
-            .unwrap();
         assert!(attempt_rows(&conn).is_empty());
     }
 

@@ -709,7 +709,9 @@
           "failed": "AI 沒有回應，貼上的是沒經過 AI 的文字",
           "failedRedone": "AI 沒有回應，這段文字沒經過 AI",
           "notSetUp": "AI 還沒設定好，貼上的是沒經過 AI 的文字",
-          "notSetUpRedone": "AI 還沒設定好，這段文字沒經過 AI"
+          "notSetUpRedone": "AI 還沒設定好，這段文字沒經過 AI",
+          "empty": "AI 回了空白，什麼都沒貼上",
+          "emptyRedone": "AI 回了空白，這次的結果是空的"
         },
         "patterns": {
           "title": "AI 整理穩不穩",
@@ -741,12 +743,7 @@
           "long": "長（超過 200 字）",
           "try30": "改看 30 天，次數比較多",
           "privacy": "只記數字，不記文字。紀錄刪掉後再保留 30 天。",
-          "historyOff": "歷史紀錄已關閉：只留這些數字，不留文字。",
-          "clear": "清除這些數字",
-          "confirm": "清除後無法復原，確定嗎？",
-          "confirmYes": "清除",
-          "clearError": "無法清除數字。",
-          "cleared": "數字已清除。下次用 AI 整理後會重新開始計算。"
+          "historyOff": "歷史紀錄已關閉：只留這些數字，不留文字。"
         },
         "misheardFromRaw": "詞典比對的是原話：請在這裡選取聽錯的字，再按一次書本圖示。",
         "earlierProblem": "之前那次有問題"

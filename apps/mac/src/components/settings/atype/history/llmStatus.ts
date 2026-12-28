@@ -12,6 +12,8 @@ export type LlmStatus =
   /** `main` is `null` when the fallback was asked first. */
   | { kind: "fallback"; attempt: LlmAttempt; main: LlmAttempt | null }
   | { kind: "failed" }
+  /** The AI's blank answer was used, so there was nothing to paste. */
+  | { kind: "empty" }
   | { kind: "notSetUp" };
 
 export interface AttemptCall {
@@ -47,6 +49,7 @@ export const llmStatus = (entry: HistoryEntry): LlmStatus | null => {
   const { attempts } = call;
   const answered = attempts.find((a) => a.error === null);
   if (!answered) {
+    if (entry.post_processed_text?.trim() === "") return { kind: "empty" };
     return attempts.every((a) => a.error === "not_set_up")
       ? { kind: "notSetUp" }
       : { kind: "failed" };

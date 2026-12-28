@@ -366,14 +366,6 @@ pub fn purge(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
     )
 }
 
-/// Start the patterns over. Entries still in the history keep their steps.
-pub fn clear(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "DELETE FROM llm_attempts WHERE entry_id IS NULL;
-         UPDATE llm_attempts SET counted = 0;",
-    )
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Tries {
     pub tries: u32,
@@ -435,15 +427,13 @@ pub fn patterns(
     days: u32,
     now: i64,
 ) -> rusqlite::Result<LlmPatterns> {
-    let has_data = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM llm_attempts WHERE counted = 1)",
-        [],
-        |row| row.get(0),
-    )?;
+    let has_data = conn.query_row("SELECT EXISTS (SELECT 1 FROM llm_attempts)", [], |row| {
+        row.get(0)
+    })?;
     let since = now - i64::from(days.min(KEEP_DAYS as u32)) * DAY_SECS;
     let attempts: Vec<LlmAttempt> = conn
         .prepare(
-            "SELECT * FROM llm_attempts WHERE counted = 1 AND timestamp >= ?1
+            "SELECT * FROM llm_attempts WHERE timestamp >= ?1
                 AND path != 'retry' AND main_provider_id = ?2 AND main_model = ?3
              ORDER BY call_id, position",
         )?
@@ -735,8 +725,5 @@ mod tests {
         assert_eq!((week.days, week.main.tries, week.calls), (7, 1, 1));
         assert_eq!(week.min_tries, MIN_TRIES);
         assert_eq!(patterns(&conn, "p", "m", 30, now).unwrap().main.tries, 2);
-
-        clear(&conn).unwrap();
-        assert!(!patterns(&conn, "p", "m", 30, now).unwrap().has_data);
     }
 }
