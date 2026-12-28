@@ -654,7 +654,100 @@
       "misheardAdd": "Add to dictionary",
       "misheardCancel": "Cancel",
       "misheardAdded": "Added to the dictionary: {{heard}} → {{term}}",
-      "misheardHint": "Select the misheard part of the text above first, then press this button"
+      "misheardHint": "Select the misheard part of the text above first, then press this button",
+      "ai": {
+        "details": "Details",
+        "answeredStep": "answered",
+        "took": "{{seconds}} s of {{limit}} s",
+        "sent_one": "{{count}} character sent",
+        "sent_other": "{{count}} characters sent",
+        "earlier": "Earlier, {{date}}",
+        "reversed": "The fallback was asked first: the main model had just failed.",
+        "view": {
+          "label": "Which text to show",
+          "pasted": "Pasted",
+          "result": "Result",
+          "raw": "As heard",
+          "nothing": "Nothing was pasted."
+        },
+        "filter": {
+          "label": "Which entries to show",
+          "all": "All",
+          "problems": "Problems only",
+          "none": "No entries where the AI fell back or failed."
+        },
+        "role": {
+          "main": "Main",
+          "fallback": "Fallback"
+        },
+        "path": {
+          "main": "Main hotkey",
+          "command": "AI command",
+          "retry": "Re-transcribed"
+        },
+        "error": {
+          "connect": "could not connect",
+          "timeout": "no answer in time",
+          "http": "server error {{status}}",
+          "unusable": "empty or unreadable answer",
+          "not_set_up": "not set up, not asked",
+          "cancelled": "cancelled"
+        },
+        "mainReason": {
+          "connect": "main could not connect",
+          "timeout": "main did not answer in {{seconds}} s",
+          "http": "main returned server error {{status}}",
+          "unusable": "main gave no usable answer",
+          "not_set_up": "main is not set up",
+          "cancelled": "main was cancelled",
+          "askedFirst": "asked first, main had just failed"
+        },
+        "status": {
+          "answered": "{{model}} answered in {{seconds}} s",
+          "answeredAfterFallback": "{{model}} answered in {{seconds}} s · fallback failed first",
+          "fallback": "Fallback {{model}} answered · {{why}}",
+          "failed": "AI did not answer; pasted without AI",
+          "failedRedone": "AI did not answer; this text is without AI",
+          "notSetUp": "AI is not set up; pasted without AI",
+          "notSetUpRedone": "AI is not set up; this text is without AI",
+          "empty": "The AI returned an empty answer; nothing was pasted",
+          "emptyRedone": "The AI returned an empty answer; this result is empty"
+        },
+        "patterns": {
+          "title": "How the AI has been doing",
+          "range": "Time range",
+          "days": "{{days}} days",
+          "answered": "{{model}} answered {{answered}} of {{tries}}",
+          "tooFew": "{{model}}: {{tries}} of {{min}} tries needed to show a rate",
+          "noCalls": "No AI calls with {{model}} in the last {{days}} days",
+          "noModel": "No main AI model is chosen",
+          "fallbackShort": "{{answered}} of {{calls}} clean-ups were answered by the fallback",
+          "mainAnswered": "Main model answered",
+          "usualTime": "Usual time when it answered",
+          "seconds": "{{seconds}} s",
+          "fallbackAnswered": "Fallback answered instead",
+          "fallbackOf": "{{answered}} of {{calls}}",
+          "notAsked_one": "(main not asked {{count}} time: it had just failed)",
+          "notAsked_other": "(main not asked {{count}} times: it had just failed)",
+          "topFailure": "Main model's most common failure",
+          "topFailureValue": "{{reason}} ({{count}} of {{failures}})",
+          "noFailures": "no failures",
+          "fewFailures_one": "{{count}} failure, too few to say",
+          "fewFailures_other": "{{count}} failures, too few to say",
+          "of": "{{answered}} of {{tries}} ({{percent}}%)",
+          "needTries": "needs {{min}} tries ({{tries}} so far)",
+          "needAnswers": "needs {{min}} answers ({{answered}} so far)",
+          "byLength": "Answered, by text length ({{path}} only, {{seconds}} s limit)",
+          "short": "Short (up to 50 characters)",
+          "medium": "Medium (51–200)",
+          "long": "Long (over 200)",
+          "try30": "Show 30 days for more tries",
+          "privacy": "Numbers only, no words. Kept 30 days after an entry is deleted.",
+          "historyOff": "History is off: only these numbers are kept, no words."
+        },
+        "misheardFromRaw": "The dictionary works on what was heard: select the misheard words here, then press the book button again.",
+        "earlierProblem": "an earlier try had a problem"
+      }
     },
     "debug": {
       "title": "Debug",

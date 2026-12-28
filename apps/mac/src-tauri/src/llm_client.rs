@@ -1,3 +1,4 @@
+use crate::atype::attempts::{ErrorKind, Why};
 use crate::settings::PostProcessProvider;
 use log::{debug, error, info};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, REFERER, USER_AGENT};
@@ -338,6 +339,40 @@ fn api_error_codes(body: &str) -> String {
     }
 }
 
+/// A failed chat completion. The message is for the log, `why` for the history.
+#[derive(Debug)]
+pub struct ChatError {
+    pub why: Why,
+    message: String,
+}
+
+impl std::fmt::Display for ChatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl ChatError {
+    fn request(context: &str, error: &reqwest::Error) -> Self {
+        // A connection that timed out counts as "could not connect".
+        let kind = if error.is_builder() {
+            ErrorKind::NotSetUp
+        } else if error.is_connect() {
+            ErrorKind::Connect
+        } else if error.is_timeout() {
+            ErrorKind::Timeout
+        } else if error.is_decode() {
+            ErrorKind::Unusable
+        } else {
+            ErrorKind::Connect
+        };
+        Self {
+            why: (kind, None),
+            message: report_reqwest_error(context, error),
+        }
+    }
+}
+
 /// Send a chat completion request to an OpenAI-compatible API
 /// Returns Ok(Some(content)) on success, Ok(None) if response has no content,
 /// or Err on actual errors (HTTP, parsing, etc.)
@@ -347,7 +382,7 @@ pub async fn send_chat_completion(
     model: &str,
     prompt: String,
     options: ChatOptions,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ChatError> {
     send_chat_completion_with_schema(provider, api_key, model, prompt, None, None, options).await
 }
 
@@ -369,7 +404,7 @@ pub async fn send_chat_completion_with_schema(
     system_prompt: Option<String>,
     json_schema: Option<Value>,
     options: ChatOptions,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ChatError> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
 
@@ -378,7 +413,12 @@ pub async fn send_chat_completion_with_schema(
         sanitized_url_for_log(&url)
     );
 
-    let client = create_client(provider, &api_key, options.connect_timeout)?;
+    let client = create_client(provider, &api_key, options.connect_timeout).map_err(|message| {
+        ChatError {
+            why: (ErrorKind::NotSetUp, None),
+            message,
+        }
+    })?;
 
     // Build messages vector
     let mut messages = Vec::new();
@@ -427,7 +467,7 @@ pub async fn send_chat_completion_with_schema(
         .json(&request_body)
         .send()
         .await
-        .map_err(|e| report_reqwest_error("HTTP request failed", &e))?;
+        .map_err(|e| ChatError::request("HTTP request failed", &e))?;
     let mut status = response.status();
     debug!(
         "Chat completion response received with status {} over {:?} from {}",
@@ -457,7 +497,7 @@ pub async fn send_chat_completion_with_schema(
             .json(&request_body)
             .send()
             .await
-            .map_err(|e| report_reqwest_error("HTTP retry failed", &e))?;
+            .map_err(|e| ChatError::request("HTTP retry failed", &e))?;
         status = response.status();
         debug!(
             "Chat completion retry response received with status {} over {:?} from {}",
@@ -480,17 +520,20 @@ pub async fn send_chat_completion_with_schema(
             .text()
             .await
             .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e));
-        return Err(format!(
-            "API request failed with status {}: {}",
-            status,
-            api_error_codes(&error_text)
-        ));
+        return Err(ChatError {
+            why: (ErrorKind::Http, Some(status.as_u16())),
+            message: format!(
+                "API request failed with status {}: {}",
+                status,
+                api_error_codes(&error_text)
+            ),
+        });
     }
 
     let completion: ChatCompletionResponse = response
         .json()
         .await
-        .map_err(|e| report_reqwest_error("Failed to parse API response", &e))?;
+        .map_err(|e| ChatError::request("Failed to parse API response", &e))?;
 
     Ok(completion
         .choices

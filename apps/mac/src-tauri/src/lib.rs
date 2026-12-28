@@ -803,6 +803,7 @@ pub fn run(cli_args: CliArgs) {
             atype::commands::export_dictionary_csv,
             atype::commands::import_dictionary_csv,
             atype::commands::add_misheard_term,
+            atype::commands::get_llm_patterns,
         ])
         .events(collect_events![
             managers::history::HistoryUpdatePayload,

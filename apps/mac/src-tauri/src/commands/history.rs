@@ -1,6 +1,7 @@
 use crate::actions::process_transcription_output;
+use crate::atype::attempts::{CallPath, Flush, Recorder};
 use crate::managers::{
-    history::{HistoryManager, PaginatedHistory},
+    history::{HistoryManager, PaginatedHistory, SavedOutput},
     transcription::TranscriptionManager,
 };
 use std::sync::Arc;
@@ -13,9 +14,10 @@ pub async fn get_history_entries(
     history_manager: State<'_, Arc<HistoryManager>>,
     cursor: Option<i64>,
     limit: Option<usize>,
+    problems_only: bool,
 ) -> Result<PaginatedHistory, String> {
     history_manager
-        .get_history_entries(cursor, limit)
+        .get_history_entries(cursor, limit, problems_only)
         .await
         .map_err(|e| e.to_string())
 }
@@ -93,15 +95,29 @@ pub async fn retry_history_entry_transcription(
         return Err("Recording contains no speech".to_string());
     }
 
-    let processed =
-        process_transcription_output(&app, &transcription, entry.post_process_requested, false)
-            .await;
+    // Atype: a re-transcription records its LLM attempts too.
+    let recorder = Recorder::new(CallPath::Retry);
+    let mut attempts = Flush::new(Arc::clone(&history_manager), recorder.clone());
+    attempts.entry(id);
+    let processed = process_transcription_output(
+        &app,
+        &transcription,
+        entry.post_process_requested,
+        false,
+        &recorder,
+    )
+    .await;
+    let pasted_text = crate::atype::zh_post::join_japanese(&processed.final_text);
     history_manager
         .update_transcription(
             id,
             transcription,
             processed.post_processed_text,
             processed.post_process_prompt,
+            SavedOutput {
+                pasted_text: Some(pasted_text),
+                llm_call_id: recorder.call_id(),
+            },
         )
         .map(|_| ())
         .map_err(|e| e.to_string())

@@ -744,6 +744,10 @@ mod tests {
             post_processed_text: post_processed.map(|text| text.to_string()),
             post_process_prompt: None,
             post_process_requested: false,
+            pasted_text: None,
+            redone: false,
+            llm_call_id: None,
+            llm_attempts: Vec::new(),
         }
     }
 
