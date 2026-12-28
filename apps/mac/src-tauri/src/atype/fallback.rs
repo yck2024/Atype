@@ -1,9 +1,10 @@
 //! A second provider and model for the LLM step, for when the selected one
 //! fails: for example a main endpoint that is reachable only on some networks.
 //!
-//! With a fallback set, each model has its own limit: the main one
-//! [`MAIN_SHARE_PERCENT`] of the call's time budget but never more than
-//! [`MAX_MAIN_WAIT`], the fallback the whole budget. When the main model is
+//! With a fallback set, each model has its own limit: the fallback the whole
+//! time budget of the call, the main one what `llm_main_wait_secs` says:
+//! that many seconds, or automatically [`MAIN_SHARE_PERCENT`] of the budget
+//! but never more than [`MAX_MAIN_WAIT`]. When the main model is
 //! down ([`Failure::Down`]) and the fallback answers, the order is reversed
 //! ([`Order`]): the fallback is asked first until the user switches back, the
 //! app restarts or the day changes. The user is told once, and the card of
@@ -16,22 +17,36 @@ use super::config::AtypeConfig;
 use crate::settings::{AppSettings, PostProcessProvider, APPLE_INTELLIGENCE_PROVIDER_ID};
 use chrono::NaiveDate;
 use log::{info, warn};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::time::error::Elapsed;
 
-/// Share of the time budget the main model may use when a fallback is set.
+/// The waits for the main model that can be chosen, in seconds.
+pub const MAIN_WAIT_SECS: RangeInclusive<u32> = 2..=30;
+/// Automatic wait: this share of the time budget for the main model.
 const MAIN_SHARE_PERCENT: u32 = 60;
 /// And never longer than this, so a long F2 budget does not mean a long wait.
 const MAX_MAIN_WAIT: Duration = Duration::from_secs(4);
 /// Longest wait for the main endpoint to accept a connection (never more than
-/// half of the main model's share).
+/// half of the main model's limit), however long its answer may take.
 const MAX_CONNECT: Duration = Duration::from_secs(1);
+
+/// Read `llm_main_wait_secs`: a whole number in [`MAIN_WAIT_SECS`], else
+/// automatic, so a wrong value does not reset the rest of `atype.json`.
+pub fn main_wait_or_automatic<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u32>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|secs| u32::try_from(secs).ok())
+        .filter(|secs| MAIN_WAIT_SECS.contains(secs)))
+}
 
 /// The fallback in `atype.json`. The address and key are the ones stored for
 /// that provider unless the fallback has its own ([`use_own_endpoint`]); it
@@ -245,9 +260,13 @@ pub async fn rewrite(
     }
 
     let started = Instant::now();
-    let share = main_share(budget);
-    let connect = MAX_CONNECT.min(share / 2);
-    let main_trial = Trial::new(recorder, Role::Main, share, Some(connect));
+    let chosen = cfg.llm_main_wait_secs;
+    let limit = main_limit(budget, chosen);
+    let connect = MAX_CONNECT.min(limit / 2);
+    let main_trial = Trial {
+        on_timeout: main_timeout(limit, chosen),
+        ..Trial::new(recorder, Role::Main, limit, Some(connect))
+    };
     let fallback_trial = Trial::new(recorder, Role::Fallback, budget, None);
     let answered = |which: &str, settings: &AppSettings| {
         info!(
@@ -300,19 +319,37 @@ pub async fn rewrite(
     Some(backup)
 }
 
-/// The main model's limit when a fallback is set.
-fn main_share(budget: Duration) -> Duration {
-    MAX_MAIN_WAIT.min(budget * MAIN_SHARE_PERCENT / 100)
+/// The main model's limit when a fallback is set. A chosen wait is taken as
+/// written, also when it is longer than the call's budget.
+fn main_limit(budget: Duration, chosen: Option<u32>) -> Duration {
+    match chosen {
+        Some(secs) => Duration::from_secs(secs.into()),
+        None => MAX_MAIN_WAIT.min(budget * MAIN_SHARE_PERCENT / 100),
+    }
+}
+
+/// What it says about the main model that it gave no answer within `limit`.
+/// **The one place that decides whether a slow answer puts the fallback
+/// first.** Automatic: only after the whole of [`MAX_MAIN_WAIT`], as a shorter
+/// limit may just be tight. A chosen wait is what the user is willing to
+/// wait, so reaching it counts. (An unreachable or failing model is not a
+/// timeout and always counts.)
+fn main_timeout(limit: Duration, chosen: Option<u32>) -> Failure {
+    if chosen.is_some() || limit >= MAX_MAIN_WAIT {
+        Failure::Down
+    } else {
+        Failure::NotDown
+    }
 }
 
 /// Why a model gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
-    /// Unreachable, an error status or an empty answer, or nothing for the
-    /// whole of [`MAX_MAIN_WAIT`] or longer. It reverses the order.
+    /// Unreachable, an error status or an empty answer, or a timeout that
+    /// [`main_timeout`] counts. It reverses the order.
     Down,
     /// Nothing that says it is down: it is not set up, so it was not asked, or
-    /// it was cut off at a shorter limit. The order stays.
+    /// it was cut off at a limit that does not count. The order stays.
     NotDown,
 }
 
@@ -322,6 +359,8 @@ struct Trial<'a> {
     role: Role,
     limit: Duration,
     connect_timeout: Option<Duration>,
+    /// What reaching `limit` means. Only the main model's is acted on.
+    on_timeout: Failure,
 }
 
 impl<'a> Trial<'a> {
@@ -336,6 +375,7 @@ impl<'a> Trial<'a> {
             role,
             limit,
             connect_timeout,
+            on_timeout: main_timeout(limit, None),
         }
     }
 }
@@ -393,8 +433,7 @@ async fn ask(settings: &AppSettings, text: &str, trial: &Trial<'_>) -> Result<St
         Ok(answer) => answer
             .filter(|answer| !answer.trim().is_empty())
             .ok_or(Failure::Down),
-        Err(_) if trial.limit < MAX_MAIN_WAIT => Err(Failure::NotDown),
-        Err(_) => Err(Failure::Down),
+        Err(_) => Err(trial.on_timeout),
     }
 }
 
@@ -889,7 +928,7 @@ mod tests {
         let text = dictate(&order, &settings, Some(&backup), day(26)).await;
         let took = started.elapsed();
         assert_eq!(text, None);
-        assert!(took >= main_share(BUDGET), "{took:?}");
+        assert!(took >= main_limit(BUDGET, None), "{took:?}");
         assert!(took < BUDGET, "{took:?}");
         assert_eq!(server.models(), ["small", "big"]);
         assert!(order
@@ -1013,9 +1052,9 @@ mod tests {
     #[test]
     fn the_main_model_waits_four_seconds_at_most() {
         let secs = Duration::from_secs_f32;
-        assert_eq!(main_share(secs(12.0)), secs(4.0));
-        assert_eq!(main_share(secs(30.0)), secs(4.0));
-        assert_eq!(main_share(secs(2.5)), secs(1.5));
+        assert_eq!(main_limit(secs(12.0), None), secs(4.0));
+        assert_eq!(main_limit(secs(30.0), None), secs(4.0));
+        assert_eq!(main_limit(secs(2.5), None), secs(1.5));
     }
 
     /// F2 with its default budget: a silent main model is given up after 4 s,
@@ -1569,6 +1608,255 @@ mod tests {
         };
         let saved = serde_json::to_string(&cfg).unwrap();
         assert_eq!(serde_json::from_str::<AtypeConfig>(&saved).unwrap(), cfg);
+    }
+
+    // A chosen wait for the main model. The clock is paused: see `timed`.
+
+    /// The default time budgets of the main hotkey and the command hotkey.
+    const HOTKEYS: [Duration; 2] = [Duration::from_millis(2500), Duration::from_secs(12)];
+
+    const fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    /// Run `call` and return how long it took on the paused clock. The clock
+    /// must not jump by itself (a blocking task holds it), as real sockets look
+    /// idle to it: they get a moment of real time, then the clock moves on.
+    async fn timed<T>(call: impl std::future::Future<Output = T>) -> (T, Duration) {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let hold = tokio::task::spawn_blocking(move || held.recv());
+        let started = tokio::time::Instant::now();
+        tokio::pin!(call);
+        let output = 'clock: loop {
+            for _ in 0..5 {
+                tokio::select! {
+                    biased;
+                    output = &mut call => break 'clock output,
+                    () = tokio::task::yield_now() => std::thread::sleep(Duration::from_millis(1)),
+                }
+            }
+            tokio::time::advance(Duration::from_millis(100)).await;
+        };
+        let took = started.elapsed();
+        drop(release);
+        let _ = hold.await;
+        (output, took)
+    }
+
+    /// One dictation with `wait` chosen: the text, the time and the attempts.
+    async fn waited(
+        order: &Order,
+        settings: &AppSettings,
+        backup: Option<&LlmFallback>,
+        wait: Option<u32>,
+        budget: Duration,
+    ) -> (Option<String>, Duration, Vec<LlmAttempt>) {
+        let cfg = AtypeConfig {
+            llm_main_wait_secs: wait,
+            ..config(backup)
+        };
+        let recorder = rec();
+        let call = rewrite(order, settings, &cfg, TEXT, budget, day(26), &recorder);
+        let (text, took) = timed(call).await;
+        let attempts = recorder.take().map(|c| c.attempts).unwrap_or_default();
+        (text, took, attempts)
+    }
+
+    /// A main model that answers after `delay`, and a quick fallback.
+    async fn slow_main(delay: Duration) -> (Server, AppSettings, LlmFallback) {
+        let server = Server::start(&[
+            ("big", Slow(delay, "from big")),
+            ("small", Text("from small")),
+        ])
+        .await;
+        let settings = settings("cliproxy", &server.url, "big");
+        (server, settings, fallback("cliproxy", "small"))
+    }
+
+    /// `took` is `expected` on the paused clock, give or take its steps.
+    fn assert_about(took: Duration, expected: Duration) {
+        assert!(
+            took >= expected && took <= expected + Duration::from_millis(600),
+            "{took:?}, expected about {expected:?}"
+        );
+    }
+
+    fn is_reversed(order: &Order, settings: &AppSettings, backup: &LlmFallback) -> bool {
+        order
+            .in_use(settings, &config(Some(backup)), day(26))
+            .is_some()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_automatic_wait_is_unchanged() {
+        let [main_hotkey, command] = HOTKEYS;
+        // Delay, budget, when the fallback takes over, order reversed.
+        for (delay, budget, given_up, reverses) in [
+            (secs(1), main_hotkey, None, false),
+            (
+                secs(3),
+                main_hotkey,
+                Some(Duration::from_millis(1500)),
+                false,
+            ),
+            (secs(3), command, None, false),
+            (secs(6), command, Some(secs(4)), true),
+        ] {
+            let (_server, settings, backup) = slow_main(delay).await;
+            let order = Order::new();
+            let (text, took, attempts) =
+                waited(&order, &settings, Some(&backup), None, budget).await;
+            let expected = if given_up.is_some() {
+                "from small"
+            } else {
+                "from big"
+            };
+            assert_eq!(text.as_deref(), Some(expected), "{delay:?} {budget:?}");
+            assert_about(took, given_up.unwrap_or(delay));
+            assert_eq!(
+                attempts[0].limit_ms,
+                main_limit(budget, None).as_millis() as u32
+            );
+            assert_eq!(is_reversed(&order, &settings, &backup), reverses);
+        }
+    }
+
+    /// 8 s chosen, an answer at 6 s: past the automatic 4 s and, on the main
+    /// hotkey, past the whole time budget.
+    #[tokio::test(start_paused = true)]
+    async fn a_chosen_wait_takes_a_slow_answer_on_both_hotkeys() {
+        for budget in HOTKEYS {
+            let (server, settings, backup) = slow_main(secs(6)).await;
+            let order = Order::new();
+            let (text, took, attempts) =
+                waited(&order, &settings, Some(&backup), Some(8), budget).await;
+            assert_eq!(text.as_deref(), Some("from big"), "{budget:?}");
+            assert_about(took, secs(6));
+            assert_eq!(attempts[0].limit_ms, 8000);
+            assert_eq!(server.models(), ["big"]);
+            assert!(!is_reversed(&order, &settings, &backup));
+        }
+    }
+
+    /// Also when the chosen wait is shorter than the automatic 4 s.
+    #[tokio::test(start_paused = true)]
+    async fn reaching_a_chosen_wait_puts_the_fallback_first() {
+        for budget in HOTKEYS {
+            for wait in [2_u32, 8] {
+                let (server, settings, backup) = slow_main(secs(20)).await;
+                let order = Order::new();
+                let (text, took, attempts) =
+                    waited(&order, &settings, Some(&backup), Some(wait), budget).await;
+                assert_eq!(text.as_deref(), Some("from small"), "{wait} {budget:?}");
+                assert_about(took, secs(wait.into()));
+                assert_eq!(attempts[0].error, Some(ErrorKind::Timeout));
+                assert_eq!(attempts[0].limit_ms, wait * 1000);
+                assert_eq!(attempts[1].limit_ms, budget.as_millis() as u32);
+                assert_eq!(server.models(), ["big", "small"]);
+                assert!(is_reversed(&order, &settings, &backup));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_fallback_keeps_its_whole_budget_after_a_chosen_wait() {
+        let [budget, _] = HOTKEYS;
+        let server = Server::start(&[("big", Hang), ("small", Slow(secs(2), "from small"))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let backup = fallback("cliproxy", "small");
+        let (text, took, _) =
+            waited(&Order::new(), &settings, Some(&backup), Some(8), budget).await;
+        assert_eq!(text.as_deref(), Some("from small"));
+        assert_about(took, secs(10));
+    }
+
+    /// Refused, and a connection that never completes: neither costs the wait.
+    #[tokio::test(start_paused = true)]
+    async fn an_unreachable_main_model_fails_fast_however_long_the_wait() {
+        let server = Server::start(&[("small", Text("from small"))]).await;
+        let silent = Server::start(&[]).await;
+        for url in [
+            closed_url().await,
+            silent.url.replace("http://", "https://"),
+        ] {
+            let mut settings = settings("cliproxy", &url, "big");
+            set_url(&mut settings, "custom", &server.url);
+            let backup = fallback("custom", "small");
+            let order = Order::new();
+            let (text, took, attempts) =
+                waited(&order, &settings, Some(&backup), Some(30), HOTKEYS[1]).await;
+            assert_eq!(text.as_deref(), Some("from small"), "{url}");
+            assert!(took <= Duration::from_millis(1600), "{url} {took:?}");
+            assert_eq!(attempts[0].error, Some(ErrorKind::Connect), "{url}");
+            assert!(is_reversed(&order, &settings, &backup));
+        }
+    }
+
+    /// The fallback is asked first and fails: the main model gets the same
+    /// chosen wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_chosen_wait_also_holds_while_reversed() {
+        for budget in HOTKEYS {
+            let (server, settings, backup) = slow_main(secs(20)).await;
+            let order = Order::new();
+            waited(&order, &settings, Some(&backup), Some(8), budget).await;
+            server.set(&[("big", Slow(secs(6), "from big")), ("small", Status(502))]);
+            let (text, took, attempts) =
+                waited(&order, &settings, Some(&backup), Some(8), budget).await;
+            assert_eq!(text.as_deref(), Some("from big"), "{budget:?}");
+            assert_about(took, secs(6));
+            assert_eq!((attempts[1].role, attempts[1].limit_ms), (Role::Main, 8000));
+            assert!(!is_reversed(&order, &settings, &backup));
+        }
+    }
+
+    /// No fallback, or one without a model: the time budget alone counts.
+    #[tokio::test(start_paused = true)]
+    async fn without_a_fallback_the_chosen_wait_has_no_effect() {
+        let [budget, _] = HOTKEYS;
+        let unfinished = fallback("cliproxy", "");
+        for backup in [None, Some(&unfinished)] {
+            // A longer wait does not stretch the budget, a shorter one does
+            // not cut it.
+            for (wait, delay, expected) in [
+                (30, secs(4), None),
+                (2, Duration::from_millis(2200), Some("from big")),
+            ] {
+                let (_server, settings, _) = slow_main(delay).await;
+                let (text, took, attempts) =
+                    waited(&Order::new(), &settings, backup, Some(wait), budget).await;
+                assert_eq!(text.as_deref(), expected);
+                assert_about(took, delay.min(budget));
+                assert_eq!(attempts[0].limit_ms, budget.as_millis() as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrong_wait_reads_as_automatic_and_keeps_the_other_settings() {
+        for (written, read) in [
+            ("2", Some(2)),
+            ("8", Some(8)),
+            ("30", Some(30)),
+            ("null", None),
+            ("0", None),
+            ("1", None),
+            ("31", None),
+            ("-8", None),
+            ("8.5", None),
+            ("4294967304", None),
+            (r#""8""#, None),
+            ("true", None),
+            ("[8]", None),
+            (r#"{"secs":8}"#, None),
+        ] {
+            let json = format!(r#"{{"live_preview": false, "llm_main_wait_secs": {written}}}"#);
+            let cfg: AtypeConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(cfg.llm_main_wait_secs, read, "{written}");
+            assert!(!cfg.live_preview, "{written}");
+        }
+        let old: AtypeConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.llm_main_wait_secs, None);
     }
 
     // What gets recorded for the History page.

@@ -681,6 +681,20 @@ mod tests {
         assert_eq!(summarise(&[]).length, None);
     }
 
+    /// After the wait for the main model is changed, old and new attempts of
+    /// one hotkey are not compared by length together.
+    #[test]
+    fn length_rates_do_not_mix_two_waits() {
+        let mut attempts = main_calls(0..3, Some(ErrorKind::Timeout));
+        let mut longer = main_calls(3..5, None);
+        longer.iter_mut().for_each(|a| a.limit_ms = 8000);
+        attempts.extend(longer);
+
+        let length = summarise(&attempts).length.unwrap();
+        assert_eq!(length.limit_ms, 4000);
+        assert_eq!((length.short.tries, length.short.answered), (3, 0));
+    }
+
     #[test]
     fn patterns_cover_the_asked_days_and_the_current_main_model() {
         let mut conn = Connection::open_in_memory().unwrap();

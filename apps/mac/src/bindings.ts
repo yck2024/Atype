@@ -1027,6 +1027,29 @@ async setLlmFallback(fallback: LlmFallback | null) : Promise<Result<LlmFallback 
 }
 },
 /**
+ * Seconds to wait for the main model; `None` = automatic.
+ */
+async getLlmMainWait() : Promise<Result<number | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_llm_main_wait") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Save the seconds to wait for the main model (`None` = automatic), brought
+ * into [`super::fallback::MAIN_WAIT_SECS`].
+ */
+async setLlmMainWait(seconds: number | null) : Promise<Result<number | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_main_wait", { seconds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * The fallback's own API key for `provider_id`; empty when it has none.
  */
 async getLlmFallbackApiKey(providerId: string) : Promise<Result<string, string>> {
@@ -1349,7 +1372,14 @@ llm_fallback_api_keys: SecretMap;
  * address. With one, its saved key is not sent there. Mac only. Edited
  * with `set_llm_fallback_base_url`, not `set_atype_config`.
  */
-llm_fallback_base_urls: Partial<{ [key in string]: string }> }
+llm_fallback_base_urls: Partial<{ [key in string]: string }>; 
+/**
+ * Seconds to wait for the main model when a fallback is set, on both
+ * hotkeys and whatever their time budget. `None` = automatic (see
+ * `atype::fallback`); so is anything but a whole number from 2 to 30.
+ * Mac only. Edited with `set_llm_main_wait`, not `set_atype_config`.
+ */
+llm_main_wait_secs: number | null }
 /**
  * [`AtypeConfig`] plus the folder the second brain actually writes to.
  */

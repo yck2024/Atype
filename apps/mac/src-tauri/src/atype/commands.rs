@@ -125,6 +125,7 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
     incoming.llm_fallback = stored.llm_fallback.clone();
     incoming.llm_fallback_api_keys = stored.llm_fallback_api_keys.clone();
     incoming.llm_fallback_base_urls = stored.llm_fallback_base_urls.clone();
+    incoming.llm_main_wait_secs = stored.llm_main_wait_secs;
     incoming.short_skip_chars = incoming.short_skip_chars.min(SHORT_SKIP_MAX_CHARS);
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming
@@ -296,6 +297,26 @@ pub fn set_llm_fallback(
     // A new choice starts with the main model first.
     super::fallback::switch_to_main(&app);
     Ok(fallback)
+}
+
+/// Seconds to wait for the main model; `None` = automatic.
+#[tauri::command]
+#[specta::specta]
+pub fn get_llm_main_wait(app: AppHandle) -> Result<Option<u32>, String> {
+    config::update(&app, |cfg| cfg.llm_main_wait_secs)
+}
+
+/// Save the seconds to wait for the main model (`None` = automatic), brought
+/// into [`super::fallback::MAIN_WAIT_SECS`].
+#[tauri::command]
+#[specta::specta]
+pub fn set_llm_main_wait(app: AppHandle, seconds: Option<u32>) -> Result<Option<u32>, String> {
+    let range = super::fallback::MAIN_WAIT_SECS;
+    let seconds = seconds.map(|s| s.clamp(*range.start(), *range.end()));
+    config::update(&app, |cfg| cfg.llm_main_wait_secs = seconds)?;
+    // The fallback was put first under the old wait.
+    super::fallback::switch_to_main(&app);
+    Ok(seconds)
 }
 
 /// The fallback's own API key for `provider_id`; empty when it has none.
@@ -675,6 +696,16 @@ mod tests {
         };
         let cfg = sanitize(AtypeConfig::default(), &stored);
         assert_eq!(cfg.llm_fallback, stored.llm_fallback);
+    }
+
+    #[test]
+    fn sanitize_keeps_the_stored_main_wait() {
+        let stored = AtypeConfig {
+            llm_main_wait_secs: Some(8),
+            ..AtypeConfig::default()
+        };
+        let cfg = sanitize(AtypeConfig::default(), &stored);
+        assert_eq!(cfg.llm_main_wait_secs, Some(8));
     }
 
     #[test]
