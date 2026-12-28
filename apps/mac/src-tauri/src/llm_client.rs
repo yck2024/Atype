@@ -56,14 +56,20 @@ impl ReasoningParams {
     }
 }
 
-/// Pick the reasoning-disable request fields an endpoint understands.
-/// Unknown endpoints get the common OpenAI-style field; if they reject it,
-/// the request is retried without it (see `send_chat_completion_with_schema`).
-fn reasoning_disable_params(provider: &PostProcessProvider) -> ReasoningParams {
+/// Pick the reasoning-disable request fields an endpoint understands. Atype
+/// only rewrites text, where thinking adds seconds and little else, so every
+/// request asks for none, or the least on offer (ADR 0005). Unknown endpoints
+/// get the common OpenAI-style field; if they reject it, the request is retried
+/// without it (see `send_chat_completion_with_schema`).
+fn reasoning_disable_params(provider: &PostProcessProvider, model: &str) -> ReasoningParams {
     let base_url = provider.base_url.to_lowercase();
-    if base_url.contains("api.deepseek.com") {
-        // DeepSeek rejects reasoning_effort "none" and uses its own field:
-        // https://api-docs.deepseek.com/guides/thinking_mode
+    let anthropic = provider.id == "anthropic" || base_url.contains("api.anthropic.com");
+    let gemini = provider.id == "gemini" || base_url.contains("generativelanguage.googleapis.com");
+    // DeepSeek rejects reasoning_effort "none" and Anthropic's compatible
+    // endpoint ignores it; both take `thinking` instead:
+    // https://api-docs.deepseek.com/guides/thinking_mode
+    // https://platform.claude.com/docs/en/api/openai-sdk
+    if base_url.contains("api.deepseek.com") || anthropic {
         ReasoningParams {
             thinking: Some(serde_json::json!({ "type": "disabled" })),
             ..Default::default()
@@ -79,8 +85,15 @@ fn reasoning_disable_params(provider: &PostProcessProvider) -> ReasoningParams {
             ..Default::default()
         }
     } else {
+        // On Gemini only 2.5 models can turn thinking off:
+        // https://ai.google.dev/gemini-api/docs/openai
+        let effort = if gemini && !model.to_lowercase().contains("gemini-2.5") {
+            "minimal"
+        } else {
+            "none"
+        };
         ReasoningParams {
-            reasoning_effort: Some("none".to_string()),
+            reasoning_effort: Some(effort.to_string()),
             ..Default::default()
         }
     }
@@ -177,8 +190,6 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
 /// Per-call choices for a chat completion request.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChatOptions {
-    /// Ask the endpoint to skip reasoning/thinking.
-    pub disable_reasoning: bool,
     /// Give up on connecting (DNS, TCP and TLS) after this long. `None` = no
     /// limit of its own.
     pub connect_timeout: Option<Duration>,
@@ -390,12 +401,11 @@ pub async fn send_chat_completion(
 /// When json_schema is provided, uses structured outputs mode.
 /// system_prompt is used as the system message when provided.
 ///
-/// When options.disable_reasoning is set, the request carries the reasoning-disable
-/// fields the endpoint is expected to understand. Not every OpenAI-compatible
-/// endpoint accepts them (DeepSeek, Gemini's compat layer, and some OpenRouter
-/// upstreams reject with 400), so a 400/422 answer to such a request triggers
-/// one retry without the fields, and the rejection is remembered per
-/// (base_url, model) so later requests skip the failing attempt entirely.
+/// The request carries the reasoning-disable fields the endpoint is expected to
+/// understand. Not every model behind an endpoint accepts them, so a 400/422
+/// answer to such a request triggers one retry without the fields, and the
+/// rejection is remembered per (base_url, model) so later requests skip the
+/// failing attempt entirely.
 pub async fn send_chat_completion_with_schema(
     provider: &PostProcessProvider,
     api_key: String,
@@ -448,10 +458,10 @@ pub async fn send_chat_completion_with_schema(
     });
 
     let key = endpoint_key(provider, model);
-    let reasoning = if options.disable_reasoning && !is_known_rejected(&key) {
-        reasoning_disable_params(provider)
-    } else {
+    let reasoning = if is_known_rejected(&key) {
         ReasoningParams::default()
+    } else {
+        reasoning_disable_params(provider, model)
     };
 
     let mut request_body = ChatCompletionRequest {
@@ -765,19 +775,68 @@ mod tests {
         assert!(json.get("thinking").is_none());
     }
 
+    /// The fields `reasoning_disable_params` adds to a request.
+    fn no_thinking(id: &str, base_url: &str, model: &str) -> Value {
+        serde_json::to_value(reasoning_disable_params(&provider(id, base_url), model)).unwrap()
+    }
+
     #[test]
-    fn custom_provider_uses_top_level_reasoning_effort() {
-        let params = reasoning_disable_params(&provider("custom", "http://localhost:11434/v1"));
-        let json = request_json(params);
-        assert_eq!(json["reasoning_effort"], "none");
-        assert!(json.get("reasoning").is_none());
-        assert!(json.get("thinking").is_none());
+    fn openai_style_endpoints_use_top_level_reasoning_effort() {
+        for (id, base_url) in [
+            ("custom", "http://localhost:11434/v1"),
+            ("cliproxy", "http://127.0.0.1:8317/v1"),
+            ("groq", "https://api.groq.com/openai/v1"),
+        ] {
+            assert_eq!(
+                no_thinking(id, base_url, "some-model"),
+                serde_json::json!({ "reasoning_effort": "none" }),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn anthropic_uses_thinking_disabled() {
+        for id in ["anthropic", "custom"] {
+            assert_eq!(
+                no_thinking(id, "https://api.anthropic.com/v1", "claude-haiku-4-5"),
+                serde_json::json!({ "thinking": { "type": "disabled" } }),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn gemini_is_asked_for_the_least_thinking_each_model_takes() {
+        let base_url = "https://generativelanguage.googleapis.com/v1beta/openai";
+        for model in ["gemini-2.5-flash", "models/gemini-2.5-flash-lite"] {
+            assert_eq!(
+                no_thinking("gemini", base_url, model),
+                serde_json::json!({ "reasoning_effort": "none" }),
+                "{model}"
+            );
+        }
+        for model in [
+            "models/gemini-3.1-flash-lite",
+            "gemini-4-carbon",
+            "gemini-flash-latest",
+        ] {
+            for id in ["gemini", "custom"] {
+                assert_eq!(
+                    no_thinking(id, base_url, model),
+                    serde_json::json!({ "reasoning_effort": "minimal" }),
+                    "{id} {model}"
+                );
+            }
+        }
     }
 
     #[test]
     fn openrouter_uses_nested_reasoning_object() {
-        let params =
-            reasoning_disable_params(&provider("openrouter", "https://openrouter.ai/api/v1"));
+        let params = reasoning_disable_params(
+            &provider("openrouter", "https://openrouter.ai/api/v1"),
+            "some-model",
+        );
         let json = request_json(params);
         assert!(json.get("reasoning_effort").is_none());
         assert_eq!(json["reasoning"]["effort"], "none");
@@ -787,7 +846,10 @@ mod tests {
 
     #[test]
     fn deepseek_base_url_uses_thinking_disabled() {
-        let params = reasoning_disable_params(&provider("custom", "https://api.deepseek.com"));
+        let params = reasoning_disable_params(
+            &provider("custom", "https://api.deepseek.com"),
+            "deepseek-chat",
+        );
         let json = request_json(params);
         assert!(json.get("reasoning_effort").is_none());
         assert!(json.get("reasoning").is_none());
@@ -807,6 +869,60 @@ mod tests {
             ..Default::default()
         }
         .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_field_is_retried_without_it_and_not_sent_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let server_seen = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let body: Value = loop {
+                    let mut chunk = [0_u8; 4096];
+                    let n = stream.read(&mut chunk).await.unwrap();
+                    assert!(n > 0, "request cut short");
+                    request.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&request);
+                    if let Some((_, body)) = text.split_once("\r\n\r\n") {
+                        if let Ok(body) = serde_json::from_str(body) {
+                            break body;
+                        }
+                    }
+                };
+                let asked = !body["reasoning_effort"].is_null();
+                server_seen.lock().unwrap().push(asked);
+                let (status, answer) = if asked {
+                    ("400 Bad Request", "{}")
+                } else {
+                    ("200 OK", r#"{"choices":[{"message":{"content":"ok"}}]}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let provider = provider("cliproxy", &base_url);
+        for _ in 0..2 {
+            let answer = send_chat_completion(
+                &provider,
+                String::new(),
+                "refuses",
+                "hi".to_string(),
+                ChatOptions::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(answer.as_deref(), Some("ok"));
+        }
+        // Asked, retried without; the second dictation goes straight through.
+        assert_eq!(*seen.lock().unwrap(), [true, false, false]);
     }
 
     #[test]
