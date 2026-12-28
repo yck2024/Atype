@@ -1,9 +1,10 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use crate::apple_intelligence;
+use crate::atype::attempts::{CallPath, ErrorKind, Flush, Recorder, Why};
 use crate::audio_feedback::{play_feedback_sound, play_feedback_sound_blocking, SoundType};
 use crate::audio_toolkit::{is_microphone_access_denied, is_no_input_device_error, VadPolicy};
 use crate::managers::audio::AudioRecordingManager;
-use crate::managers::history::HistoryManager;
+use crate::managers::history::{HistoryManager, SavedOutput};
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::StreamWorkKind;
 use crate::managers::transcription::TranscriptionManager;
@@ -129,11 +130,13 @@ pub(crate) fn proxy_needs_key(provider_id: &str, base_url: &str, api_key: &str) 
 
 /// One LLM rewrite with the selected provider, model and prompt. `None` when
 /// it is not set up, fails or has no answer. `connect_timeout` bounds the
-/// connection step only; the caller bounds the whole call.
+/// connection step only; the caller bounds the whole call. Atype: `why` gets
+/// the reason of the latest failure, also when the caller gives up later.
 pub(crate) async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
     connect_timeout: Option<Duration>,
+    why: &mut Option<Why>,
 ) -> Option<String> {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
@@ -144,6 +147,7 @@ pub(crate) async fn post_process_transcription(
         Some(provider) => provider,
         None => {
             debug!("Post-processing enabled but no provider is selected");
+            *why = Some((ErrorKind::NotSetUp, None));
             return None;
         }
     };
@@ -159,6 +163,7 @@ pub(crate) async fn post_process_transcription(
             "Post-processing skipped because provider '{}' has no model configured",
             provider.id
         );
+        *why = Some((ErrorKind::NotSetUp, None));
         return None;
     }
 
@@ -166,6 +171,7 @@ pub(crate) async fn post_process_transcription(
         Some(id) => id.clone(),
         None => {
             debug!("Post-processing skipped because no prompt is selected");
+            *why = Some((ErrorKind::NotSetUp, None));
             return None;
         }
     };
@@ -181,12 +187,14 @@ pub(crate) async fn post_process_transcription(
                 "Post-processing skipped because prompt '{}' was not found",
                 selected_prompt_id
             );
+            *why = Some((ErrorKind::NotSetUp, None));
             return None;
         }
     };
 
     if prompt.trim().is_empty() {
         debug!("Post-processing skipped because the selected prompt is empty");
+        *why = Some((ErrorKind::NotSetUp, None));
         return None;
     }
 
@@ -203,6 +211,7 @@ pub(crate) async fn post_process_transcription(
 
     if proxy_needs_key(&provider.id, &provider.base_url, &api_key) {
         warn!("CLI Proxy URL is outside localhost/private LAN and has no API key; skipping LLM post-processing");
+        *why = Some((ErrorKind::NotSetUp, None));
         return None;
     }
 
@@ -228,6 +237,7 @@ pub(crate) async fn post_process_transcription(
                     debug!(
                         "Apple Intelligence selected but not currently available on this device"
                     );
+                    *why = Some((ErrorKind::NotSetUp, None));
                     return None;
                 }
 
@@ -252,6 +262,7 @@ pub(crate) async fn post_process_transcription(
                     }
                     Err(err) => {
                         error!("Apple Intelligence post-processing failed: {}", err);
+                        *why = Some((ErrorKind::Unusable, None));
                         None
                     }
                 };
@@ -260,6 +271,7 @@ pub(crate) async fn post_process_transcription(
             #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
             {
                 debug!("Apple Intelligence provider selected on unsupported platform");
+                *why = Some((ErrorKind::NotSetUp, None));
                 return None;
             }
         }
@@ -326,6 +338,7 @@ pub(crate) async fn post_process_transcription(
                     "Structured output failed for provider '{}': {}. Falling back to legacy mode.",
                     provider.id, e
                 );
+                *why = Some(e.why);
                 // Fall through to legacy mode below
             }
         }
@@ -362,6 +375,7 @@ pub(crate) async fn post_process_transcription(
                 "LLM post-processing failed for provider '{}': {}",
                 provider.id, e
             );
+            *why = Some(e.why);
             None
         }
     }
@@ -378,6 +392,7 @@ pub(crate) async fn process_transcription_output(
     transcription: &str,
     post_process: bool,
     command: bool,
+    recorder: &Recorder,
 ) -> ProcessedTranscription {
     // Atype: pick up prompt/dictionary edits made on the iPhone.
     crate::atype::shared::sync(app);
@@ -411,6 +426,7 @@ pub(crate) async fn process_transcription_output(
             &final_text,
             budget,
             crate::atype::fallback::today(),
+            recorder,
         )
         .await;
         if let Some(processed_text) = outcome {
@@ -693,6 +709,14 @@ impl ShortcutAction for TranscribeAction {
 
         tauri::async_runtime::spawn(async move {
             let _guard = FinishGuard(ah.clone(), Arc::clone(&tm));
+            // Atype: the LLM attempts are saved on every way out of this task,
+            // off the paste path.
+            let recorder = Recorder::new(if command {
+                CallPath::Command
+            } else {
+                CallPath::Main
+            });
+            let mut attempts = Flush::new(Arc::clone(&hm), recorder.clone());
             debug!(
                 "Starting async transcription task for binding: {}",
                 binding_id
@@ -803,6 +827,7 @@ impl ShortcutAction for TranscribeAction {
                                     &transcription,
                                     post_process,
                                     command,
+                                    &recorder,
                                 ),
                                 || rm.was_cancelled_since(cancel_generation),
                             )
@@ -823,14 +848,21 @@ impl ShortcutAction for TranscribeAction {
 
                             // Save to history if WAV was saved
                             if wav_saved {
-                                if let Err(err) = hm.save_entry(
+                                match hm.save_entry(
                                     file_name,
                                     transcription,
                                     post_process,
                                     processed.post_processed_text.clone(),
                                     processed.post_process_prompt.clone(),
+                                    SavedOutput {
+                                        pasted_text: Some(crate::atype::zh_post::join_japanese(
+                                            &processed.final_text,
+                                        )),
+                                        llm_call_id: recorder.call_id(),
+                                    },
                                 ) {
-                                    error!("Failed to save history entry: {}", err);
+                                    Ok(entry) => attempts.entry(entry.id),
+                                    Err(err) => error!("Failed to save history entry: {}", err),
                                 }
                             }
 
@@ -894,6 +926,7 @@ impl ShortcutAction for TranscribeAction {
                                     post_process,
                                     None,
                                     None,
+                                    SavedOutput::default(),
                                 ) {
                                     error!("Failed to save failed history entry: {}", save_err);
                                 }

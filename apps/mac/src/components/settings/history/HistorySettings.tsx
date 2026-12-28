@@ -4,6 +4,8 @@ import { readFile } from "@tauri-apps/plugin-fs";
 import {
   BookPlus,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   FolderOpen,
   RotateCcw,
@@ -23,6 +25,11 @@ import { formatDateTime } from "@/utils/dateFormat";
 import { AudioPlayer, AudioPlayerGroup } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
+import { LlmPatterns } from "../atype/history/LlmPatterns";
+import { LlmStatusLine } from "../atype/history/LlmStatusLine";
+import { LlmSteps } from "../atype/history/LlmSteps";
+import { entryTexts, isProblem, llmStatus } from "../atype/history/llmStatus";
+import { Segmented } from "../atype/history/Segmented";
 import { copyToClipboard } from "./clipboard";
 
 const IconButton: React.FC<{
@@ -77,6 +84,10 @@ export const HistorySettings: React.FC = () => {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
+  // Atype: show only entries where the AI step fell back or failed.
+  const [problemsOnly, setProblemsOnly] = useState(false);
+  // Which list a request was made for, so a late answer is dropped.
+  const listRef = useRef(0);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const entriesRef = useRef<HistoryEntry[]>([]);
   const loadingRef = useRef(false);
@@ -86,32 +97,41 @@ export const HistorySettings: React.FC = () => {
     entriesRef.current = entries;
   }, [entries]);
 
-  const loadPage = useCallback(async (cursor?: number) => {
-    const isFirstPage = cursor === undefined;
-    if (!isFirstPage && loadingRef.current) return;
-    loadingRef.current = true;
-
-    if (isFirstPage) setLoading(true);
-
-    try {
-      const result = await commands.getHistoryEntries(
-        cursor ?? null,
-        PAGE_SIZE,
-      );
-      if (result.status === "ok") {
-        const { entries: newEntries, has_more } = result.data;
-        setEntries((prev) =>
-          isFirstPage ? newEntries : [...prev, ...newEntries],
-        );
-        setHasMore(has_more);
+  const loadPage = useCallback(
+    async (cursor?: number) => {
+      const isFirstPage = cursor === undefined;
+      if (!isFirstPage && loadingRef.current) return;
+      loadingRef.current = true;
+      if (isFirstPage) {
+        listRef.current += 1;
+        setLoading(true);
       }
-    } catch (error) {
-      console.error("Failed to load history entries:", error);
-    } finally {
-      setLoading(false);
-      loadingRef.current = false;
-    }
-  }, []);
+      const list = listRef.current;
+
+      try {
+        const result = await commands.getHistoryEntries(
+          cursor ?? null,
+          PAGE_SIZE,
+          problemsOnly,
+        );
+        if (list === listRef.current && result.status === "ok") {
+          const { entries: newEntries, has_more } = result.data;
+          setEntries((prev) =>
+            isFirstPage ? newEntries : [...prev, ...newEntries],
+          );
+          setHasMore(has_more);
+        }
+      } catch (error) {
+        console.error("Failed to load history entries:", error);
+      } finally {
+        if (list === listRef.current) {
+          setLoading(false);
+          loadingRef.current = false;
+        }
+      }
+    },
+    [problemsOnly],
+  );
 
   // Initial load
   useEffect(() => {
@@ -147,11 +167,21 @@ export const HistorySettings: React.FC = () => {
     const unlisten = events.historyUpdatePayload.listen((event) => {
       const payload: HistoryUpdatePayload = event.payload;
       if (payload.action === "added") {
-        setEntries((prev) => [payload.entry, ...prev]);
+        // Atype: whether it is a problem shows once its attempts are saved.
+        if (!problemsOnly) setEntries((prev) => [payload.entry, ...prev]);
       } else if (payload.action === "updated") {
         setEntries((prev) =>
           prev.map((e) => (e.id === payload.entry.id ? payload.entry : e)),
         );
+      } else if (payload.action === "annotated") {
+        const { entry } = payload;
+        setEntries((prev) => {
+          if (prev.some((e) => e.id === entry.id)) {
+            return prev.map((e) => (e.id === entry.id ? entry : e));
+          }
+          if (!problemsOnly || !isProblem(entry)) return prev;
+          return [...prev, entry].sort((a, b) => b.id - a.id);
+        });
       }
       // "deleted" and "toggled" are handled by optimistic updates only,
       // so we intentionally ignore them here to avoid double-mutation.
@@ -160,7 +190,7 @@ export const HistorySettings: React.FC = () => {
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, []);
+  }, [problemsOnly]);
 
   const toggleSaved = async (id: number) => {
     // Optimistic update
@@ -249,7 +279,9 @@ export const HistorySettings: React.FC = () => {
   } else if (entries.length === 0) {
     content = (
       <div className="px-4 py-3 text-center text-text/60">
-        {t("settings.history.empty")}
+        {problemsOnly
+          ? t("settings.history.ai.filter.none")
+          : t("settings.history.empty")}
       </div>
     );
   } else {
@@ -262,7 +294,7 @@ export const HistorySettings: React.FC = () => {
                 key={entry.id}
                 entry={entry}
                 onToggleSaved={() => toggleSaved(entry.id)}
-                onCopyText={() => copyToClipboard(entry.transcription_text)}
+                onCopyText={copyToClipboard}
                 getAudioUrl={getAudioUrl}
                 deleteAudio={deleteAudioEntry}
                 retryTranscription={retryHistoryEntry}
@@ -290,6 +322,25 @@ export const HistorySettings: React.FC = () => {
             label={t("settings.history.openFolder")}
           />
         </div>
+        <LlmPatterns />
+        <div className="px-1">
+          <Segmented
+            label={t("settings.history.ai.filter.label")}
+            value={problemsOnly ? "problems" : "all"}
+            onChange={(value) => {
+              setEntries([]);
+              setLoading(true);
+              setProblemsOnly(value === "problems");
+            }}
+            options={[
+              { value: "all", label: t("settings.history.ai.filter.all") },
+              {
+                value: "problems",
+                label: t("settings.history.ai.filter.problems"),
+              },
+            ]}
+          />
+        </div>
         <div className="bg-background border border-mid-gray/20 rounded-lg overflow-visible">
           {content}
         </div>
@@ -301,7 +352,7 @@ export const HistorySettings: React.FC = () => {
 interface HistoryEntryProps {
   entry: HistoryEntry;
   onToggleSaved: () => void;
-  onCopyText: () => Promise<boolean>;
+  onCopyText: (text: string) => Promise<boolean>;
   getAudioUrl: (fileName: string) => Promise<string | null>;
   deleteAudio: (id: number) => Promise<void>;
   retryTranscription: (id: number) => Promise<void>;
@@ -327,6 +378,21 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   const selectionRef = useRef("");
 
   const hasTranscription = entry.transcription_text.trim().length > 0;
+  // Atype: an entry shows what was pasted; opened, it can show what was heard
+  // and every model tried.
+  const [open, setOpen] = useState(false);
+  const [view, setView] = useState<"pasted" | "raw">("pasted");
+  const { raw, pasted } = entryTexts(entry);
+  const showingPasted = view === "pasted" && pasted !== null;
+  const shownText = showingPasted ? pasted : raw;
+  const status = llmStatus(entry);
+  const hasDetails =
+    hasTranscription &&
+    ((pasted !== null && pasted !== raw) || entry.llm_attempts.length > 0);
+  const toggleOpen = () => {
+    setOpen(!open);
+    setView("pasted");
+  };
 
   // Read the selection before the click moves focus away from the text.
   const captureSelection = () => {
@@ -345,6 +411,15 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
       return;
     }
     const heard = selectionRef.current;
+    // Atype: the dictionary corrects what was heard, so pick words from that.
+    if (showingPasted && pasted !== raw) {
+      setOpen(true);
+      setView("raw");
+      if (!heard || !raw.includes(heard)) {
+        toast.info(t("settings.history.misheardHint"));
+        return;
+      }
+    }
     if (!heard) toast.info(t("settings.history.misheardHint"));
     setMisheard({ heard, term: "" });
   };
@@ -384,11 +459,11 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   );
 
   const handleCopyText = async () => {
-    if (!hasTranscription) {
+    if (!hasTranscription || !shownText) {
       return;
     }
 
-    const copied = await onCopyText();
+    const copied = await onCopyText(shownText);
     if (!copied) {
       toast.error(t("settings.history.copyError"));
       return;
@@ -428,7 +503,7 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
         <div className="flex items-center">
           <IconButton
             onClick={handleCopyText}
-            disabled={!hasTranscription || retrying}
+            disabled={!hasTranscription || !shownText || retrying}
             title={t("settings.history.copyToClipboard")}
           >
             {showCopied ? (
@@ -487,6 +562,25 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
         </div>
       </div>
 
+      {open && hasDetails && pasted !== null && (
+        <div>
+          <Segmented
+            label={t("settings.history.ai.view.label")}
+            value={view}
+            onChange={setView}
+            options={[
+              {
+                value: "pasted",
+                label: entry.redone
+                  ? t("settings.history.ai.view.result")
+                  : t("settings.history.ai.view.pasted"),
+              },
+              { value: "raw", label: t("settings.history.ai.view.raw") },
+            ]}
+          />
+        </div>
+      )}
+
       <p
         ref={textRef}
         className={`italic text-sm pb-2 ${
@@ -513,9 +607,40 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
         {retrying
           ? t("settings.history.transcribing")
           : hasTranscription
-            ? entry.transcription_text
+            ? shownText || (
+                <span className="text-text/40">
+                  {t("settings.history.ai.view.nothing")}
+                </span>
+              )
             : t("settings.history.transcriptionFailed")}
       </p>
+
+      {!retrying && (status || hasDetails) && (
+        <div className="flex items-start justify-between gap-2 -mt-3">
+          {status ? (
+            <LlmStatusLine status={status} redone={entry.redone} />
+          ) : (
+            <span />
+          )}
+          {hasDetails && (
+            <button
+              type="button"
+              onClick={toggleOpen}
+              aria-expanded={open}
+              className="flex shrink-0 items-center gap-0.5 text-xs leading-5 text-text/60 hover:text-text cursor-pointer"
+            >
+              {t("settings.history.ai.details")}
+              {open ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+              )}
+            </button>
+          )}
+        </div>
+      )}
+
+      {open && entry.llm_attempts.length > 0 && <LlmSteps entry={entry} />}
 
       {misheard && (
         <div className="flex flex-wrap items-center gap-2">

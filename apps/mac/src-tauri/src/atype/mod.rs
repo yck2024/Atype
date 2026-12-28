@@ -32,6 +32,7 @@
 //! - `lib.rs` `run` → [`log_panics`] (a panic reaches the log file)
 
 pub mod app_style;
+pub mod attempts;
 pub mod brain;
 pub mod commands;
 pub mod config;

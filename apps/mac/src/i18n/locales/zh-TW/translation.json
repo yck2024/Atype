@@ -654,7 +654,100 @@
       "misheardAdd": "加入詞典",
       "misheardCancel": "取消",
       "misheardAdded": "已加入詞典：{{heard}} → {{term}}",
-      "misheardHint": "先在上面的文字選取聽錯的部分，再按這個按鈕"
+      "misheardHint": "先在上面的文字選取聽錯的部分，再按這個按鈕",
+      "ai": {
+        "details": "詳情",
+        "answeredStep": "有回應",
+        "took": "{{seconds}} 秒（上限 {{limit}} 秒）",
+        "sent_one": "送出 {{count}} 個字",
+        "sent_other": "送出 {{count}} 個字",
+        "earlier": "之前那次，{{date}}",
+        "reversed": "先問了備援：主要模型剛剛沒回應。",
+        "view": {
+          "label": "顯示哪一段文字",
+          "pasted": "貼上的",
+          "result": "整理結果",
+          "raw": "原話",
+          "nothing": "沒有貼上任何文字。"
+        },
+        "filter": {
+          "label": "顯示哪些紀錄",
+          "all": "全部",
+          "problems": "只看有問題的",
+          "none": "沒有改用備援或 AI 失敗的紀錄。"
+        },
+        "role": {
+          "main": "主要",
+          "fallback": "備援"
+        },
+        "path": {
+          "main": "主熱鍵",
+          "command": "AI 指令",
+          "retry": "重新轉錄"
+        },
+        "error": {
+          "connect": "連不上",
+          "timeout": "時間內沒回應",
+          "http": "伺服器錯誤 {{status}}",
+          "unusable": "回應是空的或讀不懂",
+          "not_set_up": "還沒設定好，沒有送出",
+          "cancelled": "已取消"
+        },
+        "mainReason": {
+          "connect": "主要模型連不上",
+          "timeout": "主要模型 {{seconds}} 秒沒回應",
+          "http": "主要模型回伺服器錯誤 {{status}}",
+          "unusable": "主要模型沒給可用的回應",
+          "not_set_up": "主要模型還沒設定好",
+          "cancelled": "主要模型那次已取消",
+          "askedFirst": "先問備援，主要模型剛剛沒回應"
+        },
+        "status": {
+          "answered": "{{model}}，{{seconds}} 秒回應",
+          "answeredAfterFallback": "{{model}}，{{seconds}} 秒回應 · 備援先失敗了",
+          "fallback": "備援 {{model}} 回應 · {{why}}",
+          "failed": "AI 沒有回應，貼上的是沒經過 AI 的文字",
+          "failedRedone": "AI 沒有回應，這段文字沒經過 AI",
+          "notSetUp": "AI 還沒設定好，貼上的是沒經過 AI 的文字",
+          "notSetUpRedone": "AI 還沒設定好，這段文字沒經過 AI"
+        },
+        "patterns": {
+          "title": "AI 整理穩不穩",
+          "range": "統計期間",
+          "days": "{{days}} 天",
+          "answered": "{{model}} 回應了 {{tries}} 次中的 {{answered}} 次",
+          "tooFew": "{{model}}：滿 {{min}} 次才看得出比例，目前 {{tries}} 次",
+          "noCalls": "最近 {{days}} 天沒有用 {{model}} 整理過",
+          "noModel": "還沒選主要的 AI 模型",
+          "fallbackShort": "備援回應了 {{calls}} 次中的 {{answered}} 次",
+          "mainAnswered": "主要模型有回應",
+          "usualTime": "有回應時通常花",
+          "seconds": "{{seconds}} 秒",
+          "fallbackAnswered": "改由備援回應",
+          "fallbackOf": "{{calls}} 次中的 {{answered}} 次",
+          "notAsked_one": "（有 {{count}} 次沒問主要模型：它剛剛沒回應）",
+          "notAsked_other": "（有 {{count}} 次沒問主要模型：它剛剛沒回應）",
+          "topFailure": "最常見的失敗原因",
+          "topFailureValue": "{{reason}}（{{failures}} 次中的 {{count}} 次）",
+          "noFailures": "沒有失敗",
+          "fewFailures_one": "失敗 {{count}} 次，還看不出規律",
+          "fewFailures_other": "失敗 {{count}} 次，還看不出規律",
+          "of": "{{tries}} 次中 {{answered}} 次（{{percent}}%）",
+          "needTries": "滿 {{min}} 次才顯示，目前 {{tries}} 次",
+          "needAnswers": "滿 {{min}} 次回應才顯示，目前 {{answered}} 次",
+          "byLength": "不同長度的回應比例（{{path}}，上限 {{seconds}} 秒）",
+          "short": "短（50 字以內）",
+          "medium": "中（51–200 字）",
+          "long": "長（超過 200 字）",
+          "try30": "改看 30 天，次數比較多",
+          "privacy": "只記數字，不記文字。紀錄刪掉後再保留 30 天。",
+          "historyOff": "歷史紀錄已關閉：只留這些數字，不留文字。",
+          "clear": "清除這些數字",
+          "confirm": "要重新計算嗎？",
+          "confirmYes": "清除",
+          "clearError": "無法清除數字。"
+        }
+      }
     },
     "debug": {
       "title": "偵錯",

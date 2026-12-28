@@ -11,6 +11,7 @@
 //! Without a fallback, the call is the same single attempt as ever. See
 //! `docs/adr/0003-llm-fallback.md`.
 
+use super::attempts::{ErrorKind, Recorder, Role, Why};
 use super::config::AtypeConfig;
 use crate::settings::{AppSettings, PostProcessProvider, APPLE_INTELLIGENCE_PROVIDER_ID};
 use chrono::NaiveDate;
@@ -219,7 +220,7 @@ pub fn today() -> NaiveDate {
 
 /// Rewrite `text` with the selected model and, when that fails, with the
 /// fallback; the other way round while `order` is reversed. `None` means
-/// "paste the local text".
+/// "paste the local text". Every model tried goes to `recorder`.
 pub async fn rewrite(
     order: &Order,
     settings: &AppSettings,
@@ -227,21 +228,31 @@ pub async fn rewrite(
     text: &str,
     budget: Duration,
     today: NaiveDate,
+    recorder: &Recorder,
 ) -> Option<String> {
+    recorder.begin(settings, budget, text);
     let Some(mut fallback) = cfg.llm_fallback.as_ref().and_then(|f| f.select(settings)) else {
         order.use_main();
-        return attempt(settings, text, budget, None).await.ok().flatten();
+        let trial = Trial::new(recorder, Role::Main, budget, None);
+        return attempt(settings, text, &trial)
+            .await
+            .ok()
+            .flatten()
+            .filter(|answer| !answer.trim().is_empty());
     };
     let provider = fallback.post_process_provider_id.clone();
     use_own_endpoint(&mut fallback, cfg, &provider);
     // Without text or a prompt no model gets called, so nothing failed.
     if text.trim().is_empty() || !has_prompt(settings) {
+        recorder.not_set_up(Role::Main, settings, budget);
         return None;
     }
 
     let started = Instant::now();
     let share = main_share(budget);
     let connect = MAX_CONNECT.min(share / 2);
+    let main_trial = Trial::new(recorder, Role::Main, share, Some(connect));
+    let fallback_trial = Trial::new(recorder, Role::Fallback, budget, None);
     let answered = |which: &str, settings: &AppSettings| {
         info!(
             "Atype: the {which} model answered in {:?} ({})",
@@ -251,11 +262,11 @@ pub async fn rewrite(
     };
 
     if order.in_use(settings, cfg, today).is_some() {
-        if let Ok(backup) = ask(&fallback, text, budget, None).await {
+        if let Ok(backup) = ask(&fallback, text, &fallback_trial).await {
             answered("fallback", &fallback);
             return Some(backup);
         }
-        return match ask(settings, text, share, Some(connect)).await {
+        return match ask(settings, text, &main_trial).await {
             Ok(main) => {
                 order.use_main();
                 answered("main", settings);
@@ -268,14 +279,14 @@ pub async fn rewrite(
         };
     }
 
-    let failure = match ask(settings, text, share, Some(connect)).await {
+    let failure = match ask(settings, text, &main_trial).await {
         Ok(main) => {
             answered("main", settings);
             return Some(main);
         }
         Err(failure) => failure,
     };
-    let Ok(backup) = ask(&fallback, text, budget, None).await else {
+    let Ok(backup) = ask(&fallback, text, &fallback_trial).await else {
         warn!(
             "Atype: the fallback model failed as well ({}); main model failed; pasting the local text",
             describe(&fallback)
@@ -309,28 +320,66 @@ enum Failure {
     NotDown,
 }
 
-/// One attempt that must finish within `limit`.
+/// The role and limits of one attempt, and where it is recorded.
+struct Trial<'a> {
+    recorder: &'a Recorder,
+    role: Role,
+    limit: Duration,
+    connect_timeout: Option<Duration>,
+}
+
+impl<'a> Trial<'a> {
+    fn new(
+        recorder: &'a Recorder,
+        role: Role,
+        limit: Duration,
+        connect_timeout: Option<Duration>,
+    ) -> Self {
+        Self {
+            recorder,
+            role,
+            limit,
+            connect_timeout,
+        }
+    }
+}
+
+/// One attempt that must finish within its limit.
 async fn attempt(
     settings: &AppSettings,
     text: &str,
-    limit: Duration,
-    connect_timeout: Option<Duration>,
+    trial: &Trial<'_>,
 ) -> Result<Option<String>, Elapsed> {
-    let call = crate::actions::post_process_transcription(settings, text, connect_timeout);
-    tokio::time::timeout(limit, call)
+    let pending = trial.recorder.start(trial.role, settings, trial.limit);
+    let mut why = None;
+    let call =
+        crate::actions::post_process_transcription(settings, text, trial.connect_timeout, &mut why);
+    let limit = trial.limit;
+    let result = tokio::time::timeout(limit, call)
         .await
-        .inspect_err(|_| warn!("Atype: LLM post-processing exceeded {limit:?}"))
+        .inspect_err(|_| warn!("Atype: LLM post-processing exceeded {limit:?}"));
+    pending.finish(failure_of(&result, why));
+    result
+}
+
+/// What to record about an attempt; `None` when it answered.
+fn failure_of(result: &Result<Option<String>, Elapsed>, why: Option<Why>) -> Option<Why> {
+    match result {
+        Ok(Some(answer)) if !answer.trim().is_empty() => None,
+        Ok(_) => Some(why.unwrap_or((ErrorKind::Unusable, None))),
+        // An error status before the time ran out says more than the timeout.
+        Err(_) => Some(
+            why.filter(|(kind, _)| *kind == ErrorKind::Http)
+                .unwrap_or((ErrorKind::Timeout, None)),
+        ),
+    }
 }
 
 /// [`attempt`], with an empty answer counted as a failure and the reason.
-async fn ask(
-    settings: &AppSettings,
-    text: &str,
-    limit: Duration,
-    connect_timeout: Option<Duration>,
-) -> Result<String, Failure> {
+async fn ask(settings: &AppSettings, text: &str, trial: &Trial<'_>) -> Result<String, Failure> {
     let main = MainModel::of(settings);
     if main.model.trim().is_empty() {
+        trial.recorder.not_set_up(trial.role, settings, trial.limit);
         return Err(Failure::NotDown);
     }
     let api_key = settings.post_process_api_keys.get(&main.provider);
@@ -340,13 +389,14 @@ async fn ask(
         api_key.map(String::as_str).unwrap_or_default(),
     ) {
         warn!("CLI Proxy URL is outside localhost/private LAN and has no API key");
+        trial.recorder.not_set_up(trial.role, settings, trial.limit);
         return Err(Failure::NotDown);
     }
-    match attempt(settings, text, limit, connect_timeout).await {
+    match attempt(settings, text, trial).await {
         Ok(answer) => answer
             .filter(|answer| !answer.trim().is_empty())
             .ok_or(Failure::Down),
-        Err(_) if limit < MAX_MAIN_WAIT => Err(Failure::NotDown),
+        Err(_) if trial.limit < MAX_MAIN_WAIT => Err(Failure::NotDown),
         Err(_) => Err(Failure::Down),
     }
 }
@@ -428,6 +478,7 @@ pub fn finish_overlay(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atype::attempts::{CallPath, LlmAttempt};
     use crate::atype::commands::fallback_models;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -603,6 +654,10 @@ mod tests {
         }
     }
 
+    fn rec() -> Recorder {
+        Recorder::new(CallPath::Command)
+    }
+
     fn day(d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 12, d).unwrap()
     }
@@ -619,7 +674,17 @@ mod tests {
         backup: Option<&LlmFallback>,
         today: NaiveDate,
     ) -> Option<String> {
-        rewrite(order, settings, &config(backup), TEXT, BUDGET, today).await
+        let recorder = Recorder::new(CallPath::Command);
+        rewrite(
+            order,
+            settings,
+            &config(backup),
+            TEXT,
+            BUDGET,
+            today,
+            &recorder,
+        )
+        .await
     }
 
     const BIG_DOWN: &[(&str, Reply)] = &[("big", Status(502)), ("small", Text("from small"))];
@@ -972,6 +1037,7 @@ mod tests {
             TEXT,
             Duration::from_secs(12),
             day(26),
+            &rec(),
         )
         .await;
         let took = started.elapsed();
@@ -1037,6 +1103,7 @@ mod tests {
             " ",
             BUDGET,
             day(26),
+            &rec(),
         )
         .await;
         assert_eq!(text, None);
@@ -1167,12 +1234,12 @@ mod tests {
         );
         let order = Order::new();
         for _ in 0..2 {
-            let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26)).await;
+            let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26), &rec()).await;
             assert_eq!(text.as_deref(), Some("from small"));
         }
         // Reversed: the fallback fails, so the main model is tried again.
         server.set(&[("big", Text("from big")), ("small", Status(401))]);
-        let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26), &rec()).await;
         assert_eq!(text.as_deref(), Some("from big"));
         assert_eq!(
             keys(&server),
@@ -1197,7 +1264,16 @@ mod tests {
         set_key(&mut settings, "custom", "saved-key");
         let backup = fallback("custom", "small");
         let cfg = config_with_keys(&backup, &[("custom", "fallback-key")]);
-        rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        rewrite(
+            &Order::new(),
+            &settings,
+            &cfg,
+            TEXT,
+            BUDGET,
+            day(26),
+            &rec(),
+        )
+        .await;
         assert_eq!(keys(&main), [sent("big", "main-key")]);
         assert_eq!(keys(&other), [sent("small", "fallback-key")]);
     }
@@ -1209,7 +1285,16 @@ mod tests {
         set_key(&mut settings, "cliproxy", "saved-key");
         let backup = fallback("cliproxy", "small");
         let cfg = config_with_keys(&backup, &[("cliproxy", "  ")]);
-        rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        rewrite(
+            &Order::new(),
+            &settings,
+            &cfg,
+            TEXT,
+            BUDGET,
+            day(26),
+            &rec(),
+        )
+        .await;
         assert_eq!(
             keys(&server),
             [sent("big", "saved-key"), sent("small", "saved-key")]
@@ -1228,7 +1313,16 @@ mod tests {
         let own = [("cliproxy", "fallback-key")];
         for provider in ["custom", "gemini"] {
             let cfg = config_with_keys(&fallback(provider, "small"), &own);
-            rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+            rewrite(
+                &Order::new(),
+                &settings,
+                &cfg,
+                TEXT,
+                BUDGET,
+                day(26),
+                &rec(),
+            )
+            .await;
         }
         assert_eq!(
             keys(&other),
@@ -1269,7 +1363,15 @@ mod tests {
         let cfg = config_with_keys(&backup, &[("cliproxy", "fallback-key")]);
         use_own_endpoint(&mut selected, &cfg, "cliproxy");
         // It was sent and could not connect, instead of being held back.
-        assert_eq!(ask(&selected, TEXT, BUDGET, None).await, Err(Failure::Down));
+        assert_eq!(
+            ask(
+                &selected,
+                TEXT,
+                &Trial::new(&rec(), Role::Main, BUDGET, None)
+            )
+            .await,
+            Err(Failure::Down)
+        );
         let listed = fallback_models(settings.clone(), &config(Some(&backup)), "cliproxy").await;
         assert!(listed.unwrap_err().starts_with("API key is required"));
     }
@@ -1292,7 +1394,7 @@ mod tests {
         let cfg = config_with_keys(&backup, &[("cliproxy", "fallback-key")]);
         let cfg = own_url(cfg, "cliproxy", &other.url);
         let order = Order::new();
-        let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26), &rec()).await;
         assert_eq!(text.as_deref(), Some("from small"));
         assert_eq!(keys(&main), [sent("big", "main-key")]);
         assert_eq!(keys(&other), [sent("small", "fallback-key")]);
@@ -1314,7 +1416,16 @@ mod tests {
             "cliproxy",
             &other.url,
         );
-        let text = rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+        let text = rewrite(
+            &Order::new(),
+            &settings,
+            &cfg,
+            TEXT,
+            BUDGET,
+            day(26),
+            &rec(),
+        )
+        .await;
         assert_eq!(text.as_deref(), Some("from small"));
         assert_eq!(keys(&other), [("small".to_string(), None)]);
 
@@ -1344,7 +1455,16 @@ mod tests {
             ("gemini", "gemini", other.url.as_str()),
         ] {
             let cfg = own_url(config(Some(&fallback(provider, "small"))), address_of, url);
-            let text = rewrite(&Order::new(), &settings, &cfg, TEXT, BUDGET, day(26)).await;
+            let text = rewrite(
+                &Order::new(),
+                &settings,
+                &cfg,
+                TEXT,
+                BUDGET,
+                day(26),
+                &rec(),
+            )
+            .await;
             assert_eq!(
                 text.as_deref(),
                 Some("from small"),
@@ -1377,7 +1497,12 @@ mod tests {
         let mut selected = backup.select(&settings).unwrap();
         use_own_endpoint(&mut selected, &cfg, "cliproxy");
         assert_eq!(
-            ask(&selected, TEXT, BUDGET, None).await,
+            ask(
+                &selected,
+                TEXT,
+                &Trial::new(&rec(), Role::Main, BUDGET, None)
+            )
+            .await,
             Err(Failure::NotDown)
         );
         let listed = fallback_models(settings, &cfg, "cliproxy").await;
@@ -1403,7 +1528,12 @@ mod tests {
         let started = Instant::now();
         let selected = fallback("cliproxy", "small").select(&settings).unwrap();
         assert_eq!(
-            ask(&selected, TEXT, BUDGET, None).await,
+            ask(
+                &selected,
+                TEXT,
+                &Trial::new(&rec(), Role::Main, BUDGET, None)
+            )
+            .await,
             Err(Failure::NotDown)
         );
         // Refused before any lookup or connection.
@@ -1442,5 +1572,216 @@ mod tests {
         };
         let saved = serde_json::to_string(&cfg).unwrap();
         assert_eq!(serde_json::from_str::<AtypeConfig>(&saved).unwrap(), cfg);
+    }
+
+    // What gets recorded for the History page.
+
+    /// One dictation and what it recorded.
+    async fn recorded(
+        order: &Order,
+        settings: &AppSettings,
+        backup: Option<&LlmFallback>,
+    ) -> (Option<String>, Vec<LlmAttempt>) {
+        let recorder = rec();
+        let cfg = config(backup);
+        let text = rewrite(order, settings, &cfg, TEXT, BUDGET, day(26), &recorder).await;
+        let attempts = recorder.take().map(|c| c.attempts).unwrap_or_default();
+        (text, attempts)
+    }
+
+    /// Model, role, failure and status of each attempt.
+    fn steps(attempts: &[LlmAttempt]) -> Vec<(&str, Role, Option<ErrorKind>, Option<u16>)> {
+        attempts
+            .iter()
+            .map(|a| (a.model.as_str(), a.role, a.error, a.http_status))
+            .collect()
+    }
+
+    const OK: Option<ErrorKind> = None;
+
+    #[tokio::test]
+    async fn each_way_the_main_model_fails_is_recorded() {
+        let share = BUDGET * MAIN_SHARE_PERCENT / 100;
+        for (reply, error, status) in [
+            (Status(502), ErrorKind::Http, Some(502)),
+            (Status(401), ErrorKind::Http, Some(401)),
+            (Text("  "), ErrorKind::Unusable, None),
+            (Hang, ErrorKind::Timeout, None),
+        ] {
+            let server = Server::start(&[("big", reply), ("small", Text("from small"))]).await;
+            let settings = settings("cliproxy", &server.url, "big");
+            let backup = fallback("cliproxy", "small");
+            let (text, attempts) = recorded(&Order::new(), &settings, Some(&backup)).await;
+            assert_eq!(text.as_deref(), Some("from small"));
+            assert_eq!(
+                steps(&attempts),
+                [
+                    ("big", Role::Main, Some(error), status),
+                    ("small", Role::Fallback, OK, None)
+                ]
+            );
+            assert_eq!(attempts[0].limit_ms, share.as_millis() as u32);
+            assert_eq!(attempts[1].limit_ms, BUDGET.as_millis() as u32);
+            assert_eq!([attempts[0].position, attempts[1].position], [1, 2]);
+            assert_eq!(attempts[0].call_id, attempts[1].call_id);
+            assert_eq!(attempts[0].chars, TEXT.chars().count() as u32);
+            assert_eq!(attempts[0].provider_id, "cliproxy");
+            if error == ErrorKind::Timeout {
+                assert!(attempts[0].duration_ms >= share.as_millis() as u32);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn no_connection_is_told_apart_from_a_slow_answer() {
+        let server = Server::start(&[("small", Text("from small"))]).await;
+        let silent = Server::start(&[]).await;
+        // Refused, and a TLS connection that never completes.
+        for url in [
+            closed_url().await,
+            silent.url.replace("http://", "https://"),
+        ] {
+            let mut settings = settings("cliproxy", &url, "big");
+            set_url(&mut settings, "custom", &server.url);
+            let backup = fallback("custom", "small");
+            let (_, attempts) = recorded(&Order::new(), &settings, Some(&backup)).await;
+            assert_eq!(attempts[0].error, Some(ErrorKind::Connect), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn both_failing_and_the_reversed_order_are_recorded() {
+        let server = Server::start(&[("big", Status(502)), ("small", Status(500))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let backup = fallback("cliproxy", "small");
+        let order = Order::new();
+        let (text, attempts) = recorded(&order, &settings, Some(&backup)).await;
+        assert_eq!(text, None);
+        assert_eq!(
+            steps(&attempts),
+            [
+                ("big", Role::Main, Some(ErrorKind::Http), Some(502)),
+                ("small", Role::Fallback, Some(ErrorKind::Http), Some(500))
+            ]
+        );
+
+        server.set(BIG_DOWN);
+        recorded(&order, &settings, Some(&backup)).await;
+        // Reversed now: the fallback alone.
+        let (_, attempts) = recorded(&order, &settings, Some(&backup)).await;
+        assert_eq!(steps(&attempts), [("small", Role::Fallback, OK, None)]);
+        assert_eq!(attempts[0].position, 1);
+        // Reversed and the fallback fails: the main model is tried second.
+        server.set(&[("big", Text("from big")), ("small", Status(500))]);
+        let (text, attempts) = recorded(&order, &settings, Some(&backup)).await;
+        assert_eq!(text.as_deref(), Some("from big"));
+        assert_eq!(
+            steps(&attempts),
+            [
+                ("small", Role::Fallback, Some(ErrorKind::Http), Some(500)),
+                ("big", Role::Main, OK, None)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_fallback_one_attempt_is_recorded() {
+        let server = Server::start(&[("big", Text("from big"))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let (_, attempts) = recorded(&Order::new(), &settings, None).await;
+        assert_eq!(steps(&attempts), [("big", Role::Main, OK, None)]);
+        assert_eq!(attempts[0].limit_ms, BUDGET.as_millis() as u32);
+
+        // A blank answer counts as none: the local text gets pasted.
+        server.set(&[("big", Text(" "))]);
+        let (text, attempts) = recorded(&Order::new(), &settings, None).await;
+        assert_eq!(text, None);
+        assert_eq!(attempts[0].error, Some(ErrorKind::Unusable));
+    }
+
+    #[tokio::test]
+    async fn a_model_that_is_not_set_up_is_recorded_as_such() {
+        let server = Server::start(&[("small", Text("from small"))]).await;
+        // No model chosen; a public CLI Proxy address without a key.
+        for (url, model) in [
+            (server.url.as_str(), ""),
+            ("https://proxy.example.com/v1", "big"),
+        ] {
+            let mut settings = settings("cliproxy", url, model);
+            set_url(&mut settings, "custom", &server.url);
+            let backup = fallback("custom", "small");
+            let (_, attempts) = recorded(&Order::new(), &settings, Some(&backup)).await;
+            assert_eq!(attempts[0].error, Some(ErrorKind::NotSetUp), "{url}");
+            assert_eq!(attempts[1].error, OK);
+            let (_, alone) = recorded(&Order::new(), &settings, None).await;
+            assert_eq!(alone[0].error, Some(ErrorKind::NotSetUp), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_call_is_still_recorded() {
+        let server = Server::start(&[("big", Status(502)), ("small", Hang)]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let cfg = config(Some(&fallback("cliproxy", "small")));
+        let recorder = rec();
+        let order = Order::new();
+        let call = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26), &recorder);
+        // Given up while the fallback is being asked.
+        assert!(tokio::time::timeout(BUDGET / 2, call).await.is_err());
+        let attempts = recorder.take().unwrap().attempts;
+        assert_eq!(
+            steps(&attempts),
+            [
+                ("big", Role::Main, Some(ErrorKind::Http), Some(502)),
+                ("small", Role::Fallback, Some(ErrorKind::Cancelled), None)
+            ]
+        );
+        assert!(recorder.take().is_none(), "saved once");
+    }
+
+    #[tokio::test]
+    async fn nothing_to_send_records_nothing() {
+        let settings = settings("cliproxy", &closed_url().await, "big");
+        for backup in [None, Some(fallback("cliproxy", "small"))] {
+            let recorder = rec();
+            let cfg = config(backup.as_ref());
+            rewrite(
+                &Order::new(),
+                &settings,
+                &cfg,
+                " ",
+                BUDGET,
+                day(26),
+                &recorder,
+            )
+            .await;
+            assert_eq!(recorder.call_id(), None);
+            assert!(recorder.take().is_none());
+        }
+    }
+
+    #[test]
+    fn an_error_status_outlives_the_time_limit() {
+        let elapsed = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    tokio::time::timeout(Duration::ZERO, std::future::pending::<Option<String>>())
+                        .await
+                })
+        };
+        let error_answer = Some((ErrorKind::Http, Some(503)));
+        assert_eq!(failure_of(&elapsed(), error_answer), error_answer);
+        assert_eq!(
+            failure_of(&elapsed(), Some((ErrorKind::Connect, None))),
+            Some((ErrorKind::Timeout, None))
+        );
+        assert_eq!(failure_of(&Ok(Some("hi".into())), error_answer), None);
+        assert_eq!(
+            failure_of(&Ok(None), None),
+            Some((ErrorKind::Unusable, None))
+        );
     }
 }

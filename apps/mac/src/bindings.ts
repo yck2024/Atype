@@ -859,9 +859,9 @@ async unloadModelManually() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async getHistoryEntries(cursor: number | null, limit: number | null) : Promise<Result<PaginatedHistory, string>> {
+async getHistoryEntries(cursor: number | null, limit: number | null, problemsOnly: boolean) : Promise<Result<PaginatedHistory, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("get_history_entries", { cursor, limit }) };
+    return { status: "ok", data: await TAURI_INVOKE("get_history_entries", { cursor, limit, problemsOnly }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1132,6 +1132,22 @@ async addMisheardTerm(term: string, heard: string) : Promise<Result<AtypeConfigV
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async getLlmPatterns(days: number) : Promise<Result<LlmPatternsView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_llm_patterns", { days }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clearLlmPatterns() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_llm_patterns") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -1363,6 +1379,10 @@ export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 export type AvailableAccelerators = { transcribe: string[]; ort: string[]; gpu_devices: GpuDeviceOption[] }
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
 /**
+ * Which hotkey (and so which time budget) asked.
+ */
+export type CallPath = "main" | "command" | "retry"
+/**
  * Script applied to Mandarin and Cantonese output. Other languages are never
  * converted.
  */
@@ -1393,9 +1413,30 @@ export type EngineType =
  * the file, so this one variant covers the whole transcribe-cpp family.
  */
 "TranscribeCpp" | "Parakeet" | "Moonshine" | "MoonshineStreaming" | "SenseVoice" | "GigaAM" | "Canary" | "Cohere"
+/**
+ * Why a model gave no answer.
+ */
+export type ErrorKind = "connect" | "timeout" | "http" | "unusable" | "not_set_up" | "cancelled"
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
-export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean }
-export type HistoryUpdatePayload = { action: "added"; entry: HistoryEntry } | { action: "updated"; entry: HistoryEntry } | { action: "deleted"; id: number } | { action: "toggled"; id: number }
+export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
+/**
+ * Atype: `None` for entries saved before it was kept.
+ */
+pasted_text: string | null; 
+/**
+ * Atype: re-transcribed, so the text shown was not pasted.
+ */
+redone: boolean; 
+/**
+ * Atype: which of `llm_attempts` produced the text.
+ */
+llm_call_id: number | null; llm_attempts: LlmAttempt[] }
+export type HistoryUpdatePayload = { action: "added"; entry: HistoryEntry } | { action: "updated"; entry: HistoryEntry } | { action: "deleted"; id: number } | { action: "toggled"; id: number } | 
+/**
+ * Atype: the LLM attempts of an entry were saved. Not `updated`, which the
+ * second brain would archive again.
+ */
+{ action: "annotated"; entry: HistoryEntry }
 /**
  * Result of changing keyboard implementation
  */
@@ -1412,11 +1453,77 @@ key_down: number; key_up: number; flags_changed: number; mouse: number; duration
 export type KeyboardImplementation = "tauri" | "handy_keys"
 export type LLMPrompt = { id: string; name: string; prompt: string }
 /**
+ * Answer rate by length, within one hotkey and time limit: a shorter limit
+ * must not look like long text failing.
+ */
+export type LengthRates = { path: CallPath; limit_ms: number; short: Tries; medium: Tries; long: Tries }
+/**
+ * One model asked, as the History page shows it.
+ */
+export type LlmAttempt = { 
+/**
+ * The attempts of one rewrite share it.
+ */
+call_id: number; timestamp: number; provider_id: string; model: string; role: Role; 
+/**
+ * 1 for the model asked first.
+ */
+position: number; duration_ms: number; 
+/**
+ * The longest this attempt was allowed to take.
+ */
+limit_ms: number; 
+/**
+ * `None`: it answered.
+ */
+error: ErrorKind | null; http_status: number | null; 
+/**
+ * Characters of the text given to the model.
+ */
+chars: number; path: CallPath }
+/**
  * The fallback in `atype.json`. The address and key are the ones stored for
  * that provider unless the fallback has its own ([`use_own_endpoint`]); it
  * may be the main provider with another model.
  */
 export type LlmFallback = { provider_id: string; model: string }
+/**
+ * What the recent calls of the current main model say.
+ */
+export type LlmPatterns = { days: number; provider_id: string; model: string; 
+/**
+ * Any attempt is stored at all, for any model and age.
+ */
+has_data: boolean; 
+/**
+ * Calls that really asked the main model, and how many it answered.
+ */
+main: Tries; 
+/**
+ * Middle time of the answers; `None` below [`MIN_ANSWERS`].
+ */
+usual_ms: number | null; 
+/**
+ * All calls, how many of them the fallback answered, and how many never
+ * asked the main model (order reversed).
+ */
+calls: number; fallback_answered: number; main_not_asked: number; 
+/**
+ * Whether any of those calls involved a fallback.
+ */
+fallback_seen: boolean; failures: number; 
+/**
+ * `None` below [`MIN_FAILURES`].
+ */
+top_failure: TopFailure | null; length: LengthRates | null; min_tries: number; min_answers: number }
+/**
+ * The History page's numbers for the current main model.
+ */
+export type LlmPatternsView = { patterns: LlmPatterns; 
+/**
+ * The history keeps no entries, so only the numbers stay.
+ */
+history_off: boolean }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
 /**
  * What a merge added.
@@ -1463,6 +1570,7 @@ export type PasteMethod = "ctrl_v" | "direct" | "none" | "shift_insert" | "ctrl_
 export type PermissionAccess = "allowed" | "denied" | "unknown"
 export type PostProcessProvider = { id: string; label: string; base_url: string; allow_base_url_edit?: boolean; models_endpoint?: string | null; supports_structured_output?: boolean }
 export type RecordingRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
+export type Role = "main" | "fallback"
 export type SecretMap = Partial<{ [key in string]: string }>
 export type SecureInputStatus = { 
 /**
@@ -1555,7 +1663,9 @@ ids: string[]; max: number }
  * and `Dark` force one of the two palettes Handy already ships.
  */
 export type Theme = "system" | "light" | "dark"
+export type TopFailure = { error: ErrorKind; http_status: number | null; count: number }
 export type TranscribeAcceleratorSetting = "auto" | "cpu" | "gpu"
+export type Tries = { tries: number; answered: number }
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type VadBackend = "silero" | "earshot"
 export type WindowsMicrophonePermissionStatus = { supported: boolean; overall_access: PermissionAccess; device_access: PermissionAccess; app_access: PermissionAccess; desktop_app_access: PermissionAccess }

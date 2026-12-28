@@ -4,15 +4,18 @@
 //! second-brain JSONL file written by [`super::brain`]; Handy's own settings
 //! store is not touched.
 
+use super::attempts::{self, LlmPatterns};
 use super::config::{self, AtypeConfig};
 use super::fallback::LlmFallback;
-use crate::settings::AppSettings;
+use crate::managers::history::HistoryManager;
+use crate::settings::{AppSettings, RecordingRetentionPeriod};
 use chrono::{DateTime, Datelike, Local};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use tauri::AppHandle;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 /// Bounds for the LLM time budget accepted from the settings page.
@@ -52,6 +55,43 @@ pub struct AtypeStats {
     pub week_entries: u64,
     pub total_chars: u64,
     pub total_entries: u64,
+}
+
+/// The History page's numbers for the current main model.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct LlmPatternsView {
+    pub patterns: LlmPatterns,
+    /// The history keeps no entries, so only the numbers stay.
+    pub history_off: bool,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_llm_patterns(
+    app: AppHandle,
+    history_manager: State<'_, Arc<HistoryManager>>,
+    days: u32,
+) -> Result<LlmPatternsView, String> {
+    let settings = crate::settings::get_settings(&app);
+    let (provider, model) = attempts::selected_model(&settings);
+    let patterns = history_manager
+        .llm_patterns(&provider, &model, days)
+        .map_err(|e| e.to_string())?;
+    Ok(LlmPatternsView {
+        patterns,
+        history_off: settings.history_limit == 0
+            && settings.recording_retention_period == RecordingRetentionPeriod::PreserveLimit,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_llm_patterns(
+    history_manager: State<'_, Arc<HistoryManager>>,
+) -> Result<(), String> {
+    history_manager
+        .clear_llm_patterns()
+        .map_err(|e| e.to_string())
 }
 
 fn view(app: &AppHandle, cfg: AtypeConfig) -> AtypeConfigView {
