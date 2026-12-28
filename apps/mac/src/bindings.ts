@@ -1376,7 +1376,8 @@ llm_fallback_base_urls: Partial<{ [key in string]: string }>;
 /**
  * Seconds to wait for the main model when a fallback is set, on both
  * hotkeys and whatever their time budget. `None` = automatic (see
- * `atype::fallback`); so is anything but a whole number from 2 to 30.
+ * `atype::fallback`); so is anything but a number. A number is kept to
+ * 2 to 30.
  * Mac only. Edited with `set_llm_main_wait`, not `set_atype_config`.
  */
 llm_main_wait_secs: number | null }

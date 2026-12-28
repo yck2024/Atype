@@ -37,15 +37,19 @@ const MAX_MAIN_WAIT: Duration = Duration::from_secs(4);
 /// half of the main model's limit), however long its answer may take.
 const MAX_CONNECT: Duration = Duration::from_secs(1);
 
-/// Read `llm_main_wait_secs`: a whole number in [`MAIN_WAIT_SECS`], else
-/// automatic, so a wrong value does not reset the rest of `atype.json`.
+/// A chosen wait brought into [`MAIN_WAIT_SECS`].
+pub fn clamp_main_wait(secs: u32) -> u32 {
+    secs.clamp(*MAIN_WAIT_SECS.start(), *MAIN_WAIT_SECS.end())
+}
+
+/// Read `llm_main_wait_secs`: any number is rounded and clamped, anything else
+/// is automatic, so a wrong value does not reset the rest of `atype.json`.
 pub fn main_wait_or_automatic<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u32>, D::Error> {
     Ok(serde_json::Value::deserialize(deserializer)?
-        .as_u64()
-        .and_then(|secs| u32::try_from(secs).ok())
-        .filter(|secs| MAIN_WAIT_SECS.contains(secs)))
+        .as_f64()
+        .map(|secs| clamp_main_wait(secs.round() as u32)))
 }
 
 /// The fallback in `atype.json`. The address and key are the ones stored for
@@ -260,13 +264,9 @@ pub async fn rewrite(
     }
 
     let started = Instant::now();
-    let chosen = cfg.llm_main_wait_secs;
-    let limit = main_limit(budget, chosen);
+    let limit = main_limit(budget, cfg.llm_main_wait_secs);
     let connect = MAX_CONNECT.min(limit / 2);
-    let main_trial = Trial {
-        on_timeout: main_timeout(limit, chosen),
-        ..Trial::new(recorder, Role::Main, limit, Some(connect))
-    };
+    let main_trial = Trial::new(recorder, Role::Main, limit, Some(connect));
     let fallback_trial = Trial::new(recorder, Role::Fallback, budget, None);
     let answered = |which: &str, settings: &AppSettings| {
         info!(
@@ -330,12 +330,11 @@ fn main_limit(budget: Duration, chosen: Option<u32>) -> Duration {
 
 /// What it says about the main model that it gave no answer within `limit`.
 /// **The one place that decides whether a slow answer puts the fallback
-/// first.** Automatic: only after the whole of [`MAX_MAIN_WAIT`], as a shorter
-/// limit may just be tight. A chosen wait is what the user is willing to
-/// wait, so reaching it counts. (An unreachable or failing model is not a
-/// timeout and always counts.)
-fn main_timeout(limit: Duration, chosen: Option<u32>) -> Failure {
-    if chosen.is_some() || limit >= MAX_MAIN_WAIT {
+/// first:** only at a limit of [`MAX_MAIN_WAIT`] or longer, automatic or
+/// chosen, as a shorter one may just be tight. (An unreachable or failing
+/// model is not a timeout and always counts.)
+fn main_timeout(limit: Duration) -> Failure {
+    if limit >= MAX_MAIN_WAIT {
         Failure::Down
     } else {
         Failure::NotDown
@@ -359,8 +358,6 @@ struct Trial<'a> {
     role: Role,
     limit: Duration,
     connect_timeout: Option<Duration>,
-    /// What reaching `limit` means. Only the main model's is acted on.
-    on_timeout: Failure,
 }
 
 impl<'a> Trial<'a> {
@@ -375,7 +372,6 @@ impl<'a> Trial<'a> {
             role,
             limit,
             connect_timeout,
-            on_timeout: main_timeout(limit, None),
         }
     }
 }
@@ -433,7 +429,7 @@ async fn ask(settings: &AppSettings, text: &str, trial: &Trial<'_>) -> Result<St
         Ok(answer) => answer
             .filter(|answer| !answer.trim().is_empty())
             .ok_or(Failure::Down),
-        Err(_) => Err(trial.on_timeout),
+        Err(_) => Err(main_timeout(trial.limit)),
     }
 }
 
@@ -1738,11 +1734,11 @@ mod tests {
         }
     }
 
-    /// Also when the chosen wait is shorter than the automatic 4 s.
+    /// A chosen wait under 4 s uses the fallback for that dictation only.
     #[tokio::test(start_paused = true)]
-    async fn reaching_a_chosen_wait_puts_the_fallback_first() {
+    async fn only_a_wait_of_four_seconds_or_more_puts_the_fallback_first() {
         for budget in HOTKEYS {
-            for wait in [2_u32, 8] {
+            for (wait, reverses) in [(2_u32, false), (3, false), (4, true), (8, true)] {
                 let (server, settings, backup) = slow_main(secs(20)).await;
                 let order = Order::new();
                 let (text, took, attempts) =
@@ -1753,7 +1749,7 @@ mod tests {
                 assert_eq!(attempts[0].limit_ms, wait * 1000);
                 assert_eq!(attempts[1].limit_ms, budget.as_millis() as u32);
                 assert_eq!(server.models(), ["big", "small"]);
-                assert!(is_reversed(&order, &settings, &backup));
+                assert_eq!(is_reversed(&order, &settings, &backup), reverses);
             }
         }
     }
@@ -1833,18 +1829,18 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_wait_reads_as_automatic_and_keeps_the_other_settings() {
+    fn a_wrong_wait_is_clamped_or_automatic_and_keeps_the_other_settings() {
         for (written, read) in [
             ("2", Some(2)),
             ("8", Some(8)),
             ("30", Some(30)),
             ("null", None),
-            ("0", None),
-            ("1", None),
-            ("31", None),
-            ("-8", None),
-            ("8.5", None),
-            ("4294967304", None),
+            ("0", Some(2)),
+            ("1", Some(2)),
+            ("31", Some(30)),
+            ("-8", Some(2)),
+            ("8.5", Some(9)),
+            ("4294967304", Some(30)),
             (r#""8""#, None),
             ("true", None),
             ("[8]", None),

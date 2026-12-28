@@ -69,15 +69,12 @@ export const MainWaitRow: React.FC = () => {
 
   const clamp = (seconds: number) =>
     Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, Math.round(seconds)));
-  // What the field says; an emptied or unreadable one keeps the number it had.
-  const shown = () => {
-    const typed = draft?.trim() ? Number(draft) : NaN;
-    return Number.isFinite(typed) ? clamp(typed) : wait;
-  };
+  // An emptied or unreadable field keeps the number it had.
   const commit = () => {
-    if (draft !== undefined) void save(shown());
+    if (draft === undefined) return;
+    const typed = draft.trim() ? Number(draft) : NaN;
+    void save(Number.isFinite(typed) ? clamp(typed) : wait);
   };
-  const step = (by: number) => void save(clamp((shown() ?? 0) + by));
 
   return (
     <SettingContainer
@@ -108,7 +105,7 @@ export const MainWaitRow: React.FC = () => {
             <StepButton
               aria-label={t("settings.postProcessing.fallback.mainWait.less")}
               disabled={wait <= MIN_SECONDS}
-              onClick={() => step(-1)}
+              onClick={() => void save(wait - 1)}
             >
               <Minus className="h-4 w-4" aria-hidden />
             </StepButton>
@@ -127,20 +124,13 @@ export const MainWaitRow: React.FC = () => {
               onKeyDown={(event) => {
                 if (event.key === "Enter") commit();
                 else if (event.key === "Escape") setDraft(undefined);
-                else if (event.key === "ArrowUp") {
-                  event.preventDefault();
-                  step(1);
-                } else if (event.key === "ArrowDown") {
-                  event.preventDefault();
-                  step(-1);
-                }
               }}
               className="w-14 !text-center tabular-nums"
             />
             <StepButton
               aria-label={t("settings.postProcessing.fallback.mainWait.more")}
               disabled={wait >= MAX_SECONDS}
-              onClick={() => step(1)}
+              onClick={() => void save(wait + 1)}
             >
               <Plus className="h-4 w-4" aria-hidden />
             </StepButton>

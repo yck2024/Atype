@@ -311,8 +311,7 @@ pub fn get_llm_main_wait(app: AppHandle) -> Result<Option<u32>, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn set_llm_main_wait(app: AppHandle, seconds: Option<u32>) -> Result<Option<u32>, String> {
-    let range = super::fallback::MAIN_WAIT_SECS;
-    let seconds = seconds.map(|s| s.clamp(*range.start(), *range.end()));
+    let seconds = seconds.map(super::fallback::clamp_main_wait);
     config::update(&app, |cfg| cfg.llm_main_wait_secs = seconds)?;
     // The fallback was put first under the old wait.
     super::fallback::switch_to_main(&app);
