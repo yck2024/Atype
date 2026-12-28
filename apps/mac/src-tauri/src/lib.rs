@@ -793,6 +793,8 @@ pub fn run(cli_args: CliArgs) {
             atype::commands::set_live_preview,
             atype::commands::get_llm_fallback,
             atype::commands::set_llm_fallback,
+            atype::commands::get_llm_main_wait,
+            atype::commands::set_llm_main_wait,
             atype::commands::get_llm_fallback_api_key,
             atype::commands::set_llm_fallback_api_key,
             atype::commands::get_llm_fallback_base_url,

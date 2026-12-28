@@ -287,12 +287,12 @@
         },
         "timeout": {
           "label": "LLM Time Budget",
-          "description": "If the AI takes longer than this, the formatted raw text is pasted instead. With a fallback, the wait can be up to 4 seconds longer",
+          "description": "If the AI takes longer than this, the formatted raw text is pasted instead. With a fallback, the main model's wait comes first: up to 4 s, or the number set for it under Fallback",
           "value": "{{seconds}} s"
         },
         "commandTimeout": {
           "label": "AI command time budget",
-          "description": "Emails and meeting notes take longer; past this the formatted original is pasted. With a fallback, the wait can be up to 4 seconds longer"
+          "description": "Emails and meeting notes take longer; past this the formatted original is pasted. With a fallback, the main model's wait comes first: up to 4 s, or the number set for it under Fallback"
         },
         "zhPost": {
           "label": "Chinese Formatting (Traditional, full-width punctuation, spacing)",
@@ -599,7 +599,7 @@
       "fallback": {
         "title": "Fallback",
         "none": "None",
-        "description": "Used when the model above fails or is too slow. After a failure or a 4-second wait it is asked first until you switch back, restart or the day ends.",
+        "description": "Used when the model above fails or is too slow. After a failure, or 4 seconds or more with no answer from the main model, it is asked first until you switch back, restart or the day ends.",
         "apiKey": "Fallback API key",
         "apiKeyCliProxy": "Fallback proxy API key",
         "apiKeyDescription": "Used by the fallback only, kept per provider. Leave it empty to use the key saved for that provider; with a fallback address of its own, the saved key is not sent there.",
@@ -609,7 +609,17 @@
         "baseUrlDescription": "Used by the fallback only, kept per provider. Leave it empty to use the address saved for that provider.",
         "baseUrlPlaceholder": "Empty: that provider's saved address",
         "model": "Fallback model",
-        "modelDescription": "The fallback stays off until a model is picked."
+        "modelDescription": "The fallback stays off until a model is picked.",
+        "mainWait": {
+          "title": "Wait for the main model",
+          "description": "Longer means fewer switches to the fallback, but a longer wait when the main model is really stuck.",
+          "automatic": "Automatic",
+          "custom": "Set seconds",
+          "input": "Seconds to wait for the main model",
+          "less": "One second less",
+          "more": "One second more",
+          "unit": "seconds ({{min}}–{{max}})"
+        }
       },
       "prompts": {
         "title": "Prompt",

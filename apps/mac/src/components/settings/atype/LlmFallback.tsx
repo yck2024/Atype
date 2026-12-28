@@ -10,6 +10,7 @@ import { ApiKeyField } from "../PostProcessingSettingsApi/ApiKeyField";
 import { BaseUrlField } from "../PostProcessingSettingsApi/BaseUrlField";
 import { ModelSelect } from "../PostProcessingSettingsApi/ModelSelect";
 import { ProviderSelect } from "../PostProcessingSettingsApi/ProviderSelect";
+import { MainWaitRow } from "./MainWait";
 
 const NONE = "none";
 // Its call cannot be interrupted, so it cannot keep to the time budget.
@@ -303,6 +304,9 @@ export const LlmFallbackRows: React.FC = () => {
           </div>
         </SettingContainer>
       )}
+
+      {/* Without a model the fallback is off, and so is the wait. */}
+      {fallback?.model && <MainWaitRow />}
     </>
   );
 };
