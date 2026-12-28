@@ -596,6 +596,19 @@
           "refreshModels": "Refresh models"
         }
       },
+      "thinking": {
+        "title": "Thinking",
+        "fallbackTitle": "Fallback thinking",
+        "description": "More thinking is slower; for cleaning up text, Off is usually best. Some models think anyway.",
+        "refused": "This model does not accept this setting, so it runs on its own default.",
+        "levels": {
+          "default": "Model default",
+          "off": "Off",
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High"
+        }
+      },
       "fallback": {
         "title": "Fallback",
         "none": "None",

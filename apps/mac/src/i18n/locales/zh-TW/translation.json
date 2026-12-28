@@ -596,6 +596,19 @@
           "refreshModels": "重新整理模型"
         }
       },
+      "thinking": {
+        "title": "思考",
+        "fallbackTitle": "備援模型思考",
+        "description": "思考越多越慢；整理文字通常選「關閉」。有些模型還是會思考。",
+        "refused": "這個模型不接受這個設定，照模型預設整理。",
+        "levels": {
+          "default": "模型預設",
+          "off": "關閉",
+          "low": "低",
+          "medium": "中",
+          "high": "高"
+        }
+      },
       "fallback": {
         "title": "備援",
         "none": "無",

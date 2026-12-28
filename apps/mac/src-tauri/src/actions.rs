@@ -136,6 +136,7 @@ pub(crate) async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
     connect_timeout: Option<Duration>,
+    thinking: Option<crate::atype::thinking::Thinking>,
     why: &mut Option<Why>,
 ) -> Option<String> {
     if is_blank_transcription(transcription) {
@@ -215,11 +216,11 @@ pub(crate) async fn post_process_transcription(
         return None;
     }
 
-    // Ask these providers to skip reasoning/thinking — post-processing rarely
-    // benefits from it and it adds seconds of latency. llm_client picks the
-    // field the endpoint understands and retries without it if rejected.
+    // Atype: how much to think, as chosen for this model (`thinking`).
+    // llm_client picks the field the endpoint understands and retries without
+    // it if rejected.
     let options = crate::llm_client::ChatOptions {
-        disable_reasoning: matches!(provider.id.as_str(), "custom" | "openrouter"),
+        thinking: crate::atype::thinking::effective(&provider, thinking),
         connect_timeout,
     };
 

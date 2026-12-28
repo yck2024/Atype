@@ -96,6 +96,12 @@ pub struct AtypeConfig {
     /// Mac only. Edited with `set_llm_main_wait`, not `set_atype_config`.
     #[serde(deserialize_with = "super::fallback::main_wait_or_automatic")]
     pub llm_main_wait_secs: Option<u32>,
+    /// How much each model is asked to think, per role and provider (see
+    /// `atype::thinking`). Without a choice: off for Custom and OpenRouter,
+    /// the model's default for the others. Mac only. Edited with
+    /// `set_llm_thinking`, not `set_atype_config`.
+    #[serde(deserialize_with = "super::thinking::readable_choices")]
+    pub llm_thinking: super::thinking::ThinkingChoices,
 }
 
 impl Default for AtypeConfig {
@@ -122,6 +128,7 @@ impl Default for AtypeConfig {
             llm_fallback_api_keys: Default::default(),
             llm_fallback_base_urls: Default::default(),
             llm_main_wait_secs: None,
+            llm_thinking: Default::default(),
         }
     }
 }

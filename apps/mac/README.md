@@ -102,6 +102,17 @@ Atype 要能把字貼進其他 App，需要「系統設定 → 隱私權與安�
 
 沒設備援時這個設定沒有作用。這次是誰回答的，在「歷史紀錄」那一筆下面就看得到。Apple Intelligence 不能當備援。數字與理由見 [ADR 0003](../../docs/adr/0003-llm-fallback.md)。
 
+## 思考程度
+
+「後處理」的模型下面有「思考」：模型回答前要想多少。備援模型有自己的一個，每個供應商各記各的。思考越多越慢；整理文字通常選「關閉」。
+
+- 沒選過時和以前一樣：Custom（與舊設定裡的 OpenRouter）是「關閉」，其他是「模型預設」（不送任何欄位，由模型或 proxy 決定）。
+- 只列端點收得下的程度（例如 Anthropic 只有「模型預設」和「關閉」）。模型不收你選的程度時，這一次照它自己的預設整理，控制旁會寫一行。
+- **Atype 沒辦法強迫模型不思考**：有些 proxy 或模型收到「關閉」還是會思考，而且不會回錯誤。
+- 預設的 Gemini 模型 `gemini-3.1-flash-lite` 本來就只用最少的思考，選「模型預設」即可。
+
+各供應商實際送出的欄位與依據見 [ADR 0005](../../docs/adr/0005-llm-thinking.md)。
+
 ## 換 App 圖示
 
 圖示用你自己 CLIProxyAPI 的 GPT 生圖產生，風格對齊你其他 App（LogScope 的松鼠、Tako 的章魚、Omi Ear 的蝙蝠）。
@@ -155,6 +166,7 @@ bun run app:install
 | `llm_fallback_api_keys`    | `{}`                             | 備援自己的金鑰，按供應商分開（在「後處理」頁填），不填沿用供應商的        |
 | `llm_fallback_base_urls`   | `{}`                             | 備援自己的網址，按供應商分開（在「後處理」頁填），不填沿用供應商的        |
 | `llm_main_wait_secs`       | `null`                           | 等主要模型幾秒（2–30），`null` = 自動（在「後處理」頁設）                 |
+| `llm_thinking`             | `{}`                             | 主要與備援模型的思考程度，按供應商分開（在「後處理」頁選）                |
 | `defaults_version`         | —                                | App 自己管理，不用改                                                      |
 | `shared_command_prompt_id` | `null`                           | 與 iPhone 共用的 AI 指令提示詞，App 自己管理，不用改                      |
 
@@ -175,6 +187,7 @@ bun run app:install
 | `style.rs`        | Shift + F2 輪播 AI 風格：下一個風格、跳過已刪的提示詞、小標籤與選單列清單                                                                                                                                                                                                |
 | `app_style.rs`    | 每個 App 記住 AI 風格：只讀前景 App 的 bundle id，記在 `atype.json`                                                                                                                                                                                                      |
 | `fallback.rs`     | AI 整理的備援：主要模型失敗時改用第二個模型、之後先問它，決定兩次嘗試各有多少時間                                                                                                                                                                                        |
+| `thinking.rs`     | AI 整理的思考程度：每個角色與供應商存什麼、端點收哪些程度、沒選過時送什麼                                                                                                                                                                                                |
 | `update.rs`       | App 內更新：打開後與每天檢查 GitHub release 的 `latest.json`，錄音與轉錄結束後才跳「立即更新／稍後」，下載、驗證簽章、換掉 App 後重新啟動                                                                                                                                |
 | `mod.rs`          | 中文模型清單與推薦順序、主熱鍵是否走 LLM                                                                                                                                                                                                                                 |
 

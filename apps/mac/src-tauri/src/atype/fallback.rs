@@ -14,6 +14,7 @@
 
 use super::attempts::{ErrorKind, Recorder, Role, Why};
 use super::config::AtypeConfig;
+use super::thinking::Thinking;
 use crate::settings::{AppSettings, PostProcessProvider, APPLE_INTELLIGENCE_PROVIDER_ID};
 use chrono::NaiveDate;
 use log::{info, warn};
@@ -82,7 +83,7 @@ impl LlmFallback {
 
     /// A copy of `settings` that selects the fallback. `None` when it is not
     /// usable (no model yet, or a provider that cannot be a fallback).
-    fn select(&self, settings: &AppSettings) -> Option<AppSettings> {
+    pub(super) fn select(&self, settings: &AppSettings) -> Option<AppSettings> {
         let fallback = self.clone().checked(settings).ok()?;
         if fallback.model.is_empty() {
             return None;
@@ -252,7 +253,7 @@ pub async fn rewrite(
     recorder.begin(settings, budget, text);
     let Some(mut fallback) = cfg.llm_fallback.as_ref().and_then(|f| f.select(settings)) else {
         order.use_main();
-        let trial = Trial::new(recorder, Role::Main, budget, None);
+        let trial = Trial::new(recorder, Role::Main, budget, None).thinking(cfg, settings);
         return attempt(settings, text, &trial).await.ok().flatten();
     };
     let provider = fallback.post_process_provider_id.clone();
@@ -266,8 +267,9 @@ pub async fn rewrite(
     let started = Instant::now();
     let limit = main_limit(budget, cfg.llm_main_wait_secs);
     let connect = MAX_CONNECT.min(limit / 2);
-    let main_trial = Trial::new(recorder, Role::Main, limit, Some(connect));
-    let fallback_trial = Trial::new(recorder, Role::Fallback, budget, None);
+    let main_trial = Trial::new(recorder, Role::Main, limit, Some(connect)).thinking(cfg, settings);
+    let fallback_trial =
+        Trial::new(recorder, Role::Fallback, budget, None).thinking(cfg, &fallback);
     let answered = |which: &str, settings: &AppSettings| {
         info!(
             "Atype: the {which} model answered in {:?} ({})",
@@ -358,6 +360,8 @@ struct Trial<'a> {
     role: Role,
     limit: Duration,
     connect_timeout: Option<Duration>,
+    /// The saved 思考 choice for this role and provider.
+    thinking: Option<Thinking>,
 }
 
 impl<'a> Trial<'a> {
@@ -372,7 +376,14 @@ impl<'a> Trial<'a> {
             role,
             limit,
             connect_timeout,
+            thinking: None,
         }
+    }
+
+    fn thinking(mut self, cfg: &AtypeConfig, settings: &AppSettings) -> Self {
+        let provider = &settings.post_process_provider_id;
+        self.thinking = cfg.llm_thinking.saved(self.role, provider);
+        self
     }
 }
 
@@ -384,8 +395,13 @@ async fn attempt(
 ) -> Result<Option<String>, Elapsed> {
     let pending = trial.recorder.start(trial.role, settings, trial.limit);
     let mut why = None;
-    let call =
-        crate::actions::post_process_transcription(settings, text, trial.connect_timeout, &mut why);
+    let call = crate::actions::post_process_transcription(
+        settings,
+        text,
+        trial.connect_timeout,
+        trial.thinking,
+        &mut why,
+    );
     let limit = trial.limit;
     let result = tokio::time::timeout(limit, call)
         .await
@@ -1200,6 +1216,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One provider as both models, each with its own 思考 level.
+    #[tokio::test]
+    async fn each_role_is_asked_with_its_own_thinking_level() {
+        let server = Server::start(BIG_DOWN).await;
+        let settings = settings("custom", &server.url, "big");
+        let backup = fallback("custom", "small");
+        let mut cfg = config(Some(&backup));
+        cfg.llm_thinking
+            .save(Role::Main, "custom".to_string(), Thinking::High);
+        cfg.llm_thinking
+            .save(Role::Fallback, "custom".to_string(), Thinking::Low);
+        rewrite(
+            &Order::new(),
+            &settings,
+            &cfg,
+            TEXT,
+            BUDGET,
+            day(26),
+            &rec(),
+        )
+        .await;
+        cfg.llm_fallback = None;
+        rewrite(
+            &Order::new(),
+            &settings,
+            &cfg,
+            TEXT,
+            BUDGET,
+            day(26),
+            &rec(),
+        )
+        .await;
+        // Not chosen: off for Custom, as before there was a choice.
+        cfg.llm_thinking = Default::default();
+        rewrite(
+            &Order::new(),
+            &settings,
+            &cfg,
+            TEXT,
+            BUDGET,
+            day(26),
+            &rec(),
+        )
+        .await;
+        let sent: Vec<_> = server
+            .seen()
+            .iter()
+            .map(|r| r.body["reasoning_effort"].clone())
+            .collect();
+        assert_eq!(sent, ["high", "low", "high", "none"]);
     }
 
     #[tokio::test]

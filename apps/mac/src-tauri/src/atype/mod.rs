@@ -29,6 +29,7 @@
 //! - Paste in `actions::TranscribeAction::stop` → [`fallback::finish_overlay`]
 //!   (the notice that the fallback took over)
 //! - `overlay.rs` window sizes → [`fallback::mark_height`]
+//! - `llm_client` → [`thinking::Thinking`] (the 思考 level of a request)
 //! - `lib.rs` `run` → [`log_panics`] (a panic reaches the log file)
 
 pub mod app_style;
@@ -46,6 +47,7 @@ pub mod model_gate;
 pub mod prompts;
 pub mod shared;
 pub mod style;
+pub mod thinking;
 pub mod update;
 pub mod zh_post;
 

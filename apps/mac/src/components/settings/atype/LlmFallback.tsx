@@ -10,6 +10,7 @@ import { ApiKeyField } from "../PostProcessingSettingsApi/ApiKeyField";
 import { BaseUrlField } from "../PostProcessingSettingsApi/BaseUrlField";
 import { ModelSelect } from "../PostProcessingSettingsApi/ModelSelect";
 import { ProviderSelect } from "../PostProcessingSettingsApi/ProviderSelect";
+import { LlmThinkingRow } from "./LlmThinking";
 import { MainWaitRow } from "./MainWait";
 
 const NONE = "none";
@@ -305,7 +306,13 @@ export const LlmFallbackRows: React.FC = () => {
         </SettingContainer>
       )}
 
-      {/* Without a model the fallback is off, and so is the wait. */}
+      {/* Without a model the fallback is off, and so are these. */}
+      {fallback?.model && (
+        <LlmThinkingRow
+          role="fallback"
+          watch={JSON.stringify([fallback, own?.baseUrl, saving, savingField])}
+        />
+      )}
       {fallback?.model && <MainWaitRow />}
     </>
   );

@@ -1050,6 +1050,29 @@ async setLlmMainWait(seconds: number | null) : Promise<Result<number | null, str
 }
 },
 /**
+ * What the 思考 control of the main or fallback model shows; `None` when that
+ * model has none.
+ */
+async getLlmThinking(role: Role) : Promise<Result<LlmThinking | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_llm_thinking", { role }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Save how much the model of `role` thinks when it is on `provider_id`.
+ */
+async setLlmThinking(role: Role, providerId: string, level: Thinking) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_thinking", { role, providerId, level }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * The fallback's own API key for `provider_id`; empty when it has none.
  */
 async getLlmFallbackApiKey(providerId: string) : Promise<Result<string, string>> {
@@ -1380,7 +1403,14 @@ llm_fallback_base_urls: Partial<{ [key in string]: string }>;
  * 2 to 30.
  * Mac only. Edited with `set_llm_main_wait`, not `set_atype_config`.
  */
-llm_main_wait_secs: number | null }
+llm_main_wait_secs: number | null; 
+/**
+ * How much each model is asked to think, per role and provider (see
+ * `atype::thinking`). Without a choice: off for Custom and OpenRouter,
+ * the model's default for the others. Mac only. Edited with
+ * `set_llm_thinking`, not `set_atype_config`.
+ */
+llm_thinking: ThinkingChoices }
 /**
  * [`AtypeConfig`] plus the folder the second brain actually writes to.
  */
@@ -1547,6 +1577,14 @@ export type LlmPatternsView = { patterns: LlmPatterns;
  * The history keeps no entries, so only the numbers stay.
  */
 history_off: boolean }
+/**
+ * What the 思考 control of one model shows.
+ */
+export type LlmThinking = { provider_id: string; level: Thinking; levels: Thinking[]; 
+/**
+ * The endpoint refused this level for this model since the app started.
+ */
+refused: boolean }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
 /**
  * What a merge added.
@@ -1686,6 +1724,15 @@ ids: string[]; max: number }
  * and `Dark` force one of the two palettes Handy already ships.
  */
 export type Theme = "system" | "light" | "dark"
+export type Thinking = 
+/**
+ * Send no field: the model or the proxy decides.
+ */
+"default" | "off" | "low" | "medium" | "high"
+/**
+ * The chosen levels in `atype.json`, by provider id.
+ */
+export type ThinkingChoices = { main: Partial<{ [key in string]: Thinking }>; fallback: Partial<{ [key in string]: Thinking }> }
 export type TopFailure = { error: ErrorKind; http_status: number | null; count: number }
 export type TranscribeAcceleratorSetting = "auto" | "cpu" | "gpu"
 export type Tries = { tries: number; answered: number }

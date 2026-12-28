@@ -21,6 +21,7 @@ import { ModelSelect } from "../PostProcessingSettingsApi/ModelSelect";
 import { usePostProcessProviderState } from "../PostProcessingSettingsApi/usePostProcessProviderState";
 import { ShortcutInput } from "../ShortcutInput";
 import { LlmFallbackRows } from "../atype/LlmFallback";
+import { LlmThinkingRow } from "../atype/LlmThinking";
 import { PromptLibraryRow } from "../atype/PromptLibrary";
 import { StyleRotationRow } from "../atype/StyleRotation";
 import { useSettings } from "../../../hooks/useSettings";
@@ -160,6 +161,19 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
             </ResetButton>
           </div>
         </SettingContainer>
+      )}
+
+      {!state.isAppleProvider && (
+        <LlmThinkingRow
+          role="main"
+          watch={JSON.stringify([
+            state.selectedProviderId,
+            state.model,
+            state.baseUrl,
+            state.isModelUpdating,
+            state.isBaseUrlUpdating,
+          ])}
+        />
       )}
     </>
   );

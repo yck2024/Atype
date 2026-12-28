@@ -4,9 +4,10 @@
 //! second-brain JSONL file written by [`super::brain`]; Handy's own settings
 //! store is not touched.
 
-use super::attempts::{self, LlmPatterns};
+use super::attempts::{self, LlmPatterns, Role};
 use super::config::{self, AtypeConfig};
 use super::fallback::LlmFallback;
+use super::thinking::{LlmThinking, Thinking};
 use crate::managers::history::HistoryManager;
 use crate::settings::{AppSettings, RecordingRetentionPeriod};
 use chrono::{DateTime, Datelike, Local};
@@ -126,6 +127,7 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
     incoming.llm_fallback_api_keys = stored.llm_fallback_api_keys.clone();
     incoming.llm_fallback_base_urls = stored.llm_fallback_base_urls.clone();
     incoming.llm_main_wait_secs = stored.llm_main_wait_secs;
+    incoming.llm_thinking = stored.llm_thinking.clone();
     incoming.short_skip_chars = incoming.short_skip_chars.min(SHORT_SKIP_MAX_CHARS);
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming
@@ -316,6 +318,36 @@ pub fn set_llm_main_wait(app: AppHandle, seconds: Option<u32>) -> Result<Option<
     // The fallback was put first under the old wait.
     super::fallback::switch_to_main(&app);
     Ok(seconds)
+}
+
+/// What the 思考 control of the main or fallback model shows; `None` when that
+/// model has none.
+#[tauri::command]
+#[specta::specta]
+pub fn get_llm_thinking(app: AppHandle, role: Role) -> Result<Option<LlmThinking>, String> {
+    let settings = crate::settings::get_settings(&app);
+    Ok(super::thinking::view(&settings, &config::load(&app), role))
+}
+
+/// Save how much the model of `role` thinks when it is on `provider_id`.
+#[tauri::command]
+#[specta::specta]
+pub fn set_llm_thinking(
+    app: AppHandle,
+    role: Role,
+    provider_id: String,
+    level: Thinking,
+) -> Result<(), String> {
+    if crate::settings::get_settings(&app)
+        .post_process_provider(&provider_id)
+        .is_none()
+    {
+        return Err(format!("Unknown provider '{provider_id}'"));
+    }
+    config::update(&app, |cfg| cfg.llm_thinking.save(role, provider_id, level))?;
+    // The fallback was put first for how the model answered before.
+    super::fallback::switch_to_main(&app);
+    Ok(())
 }
 
 /// The fallback's own API key for `provider_id`; empty when it has none.
@@ -695,6 +727,16 @@ mod tests {
         };
         let cfg = sanitize(AtypeConfig::default(), &stored);
         assert_eq!(cfg.llm_fallback, stored.llm_fallback);
+    }
+
+    #[test]
+    fn sanitize_keeps_the_stored_thinking_choices() {
+        let mut stored = AtypeConfig::default();
+        stored
+            .llm_thinking
+            .save(Role::Main, "gemini".to_string(), Thinking::Low);
+        let cfg = sanitize(AtypeConfig::default(), &stored);
+        assert_eq!(cfg.llm_thinking, stored.llm_thinking);
     }
 
     #[test]

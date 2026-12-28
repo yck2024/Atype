@@ -1,4 +1,5 @@
 use crate::atype::attempts::{ErrorKind, Why};
+use crate::atype::thinking::Thinking;
 use crate::settings::PostProcessProvider;
 use log::{debug, error, info};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, REFERER, USER_AGENT};
@@ -37,9 +38,9 @@ struct ReasoningConfig {
     exclude: Option<bool>,
 }
 
-/// Request fields used to ask an endpoint to skip reasoning/thinking.
+/// Request fields used to ask an endpoint how much to think.
 /// Providers disagree on the field name and accepted values, so at most one of
-/// these is set per request (see `reasoning_disable_params`).
+/// these is set per request (see `reasoning_params`).
 #[derive(Debug, Serialize, Clone, Default, PartialEq)]
 struct ReasoningParams {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,14 +57,31 @@ impl ReasoningParams {
     }
 }
 
-/// Pick the reasoning-disable request fields an endpoint understands.
+pub(crate) fn is_deepseek(provider: &PostProcessProvider) -> bool {
+    provider
+        .base_url
+        .to_lowercase()
+        .contains("api.deepseek.com")
+}
+
+/// The request fields that ask `provider` for `level` (one of
+/// `atype::thinking::offered`); none for the model's own default.
 /// Unknown endpoints get the common OpenAI-style field; if they reject it,
 /// the request is retried without it (see `send_chat_completion_with_schema`).
-fn reasoning_disable_params(provider: &PostProcessProvider) -> ReasoningParams {
-    let base_url = provider.base_url.to_lowercase();
-    if base_url.contains("api.deepseek.com") {
-        // DeepSeek rejects reasoning_effort "none" and uses its own field:
-        // https://api-docs.deepseek.com/guides/thinking_mode
+fn reasoning_params(provider: &PostProcessProvider, level: Thinking) -> ReasoningParams {
+    let effort = match level {
+        Thinking::Default => return ReasoningParams::default(),
+        Thinking::Off => "none",
+        Thinking::Low => "low",
+        Thinking::Medium => "medium",
+        Thinking::High => "high",
+    };
+    let off = level == Thinking::Off;
+    // DeepSeek rejects reasoning_effort "none", and Anthropic's compatibility
+    // endpoint ignores reasoning_effort: both turn thinking off with `thinking`.
+    // https://api-docs.deepseek.com/guides/thinking_mode
+    // https://platform.claude.com/docs/en/api/openai-sdk
+    if off && (is_deepseek(provider) || provider.id == "anthropic") {
         ReasoningParams {
             thinking: Some(serde_json::json!({ "type": "disabled" })),
             ..Default::default()
@@ -73,20 +91,20 @@ fn reasoning_disable_params(provider: &PostProcessProvider) -> ReasoningParams {
         // of the response so it can't pollute structured-output JSON parsing
         ReasoningParams {
             reasoning: Some(ReasoningConfig {
-                effort: Some("none".to_string()),
+                effort: Some(effort.to_string()),
                 exclude: Some(true),
             }),
             ..Default::default()
         }
     } else {
         ReasoningParams {
-            reasoning_effort: Some("none".to_string()),
+            reasoning_effort: Some(effort.to_string()),
             ..Default::default()
         }
     }
 }
 
-/// Endpoints (base_url|model) that rejected the reasoning-disable fields with a
+/// Endpoints (base_url|model|level) that rejected the reasoning fields with a
 /// 4xx. Remembered for the lifetime of the process so every dictation after the
 /// first skips the doomed attempt and goes straight to a plain request.
 fn reasoning_rejections() -> &'static Mutex<HashSet<String>> {
@@ -94,8 +112,13 @@ fn reasoning_rejections() -> &'static Mutex<HashSet<String>> {
     REJECTED.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-fn endpoint_key(provider: &PostProcessProvider, model: &str) -> String {
-    format!("{}|{}", provider.base_url.trim_end_matches('/'), model)
+fn endpoint_key(provider: &PostProcessProvider, model: &str, level: Thinking) -> String {
+    format!(
+        "{}|{}|{:?}",
+        provider.base_url.trim_end_matches('/'),
+        model,
+        level
+    )
 }
 
 fn is_known_rejected(key: &str) -> bool {
@@ -109,6 +132,15 @@ fn remember_rejection(key: String) {
     if let Ok(mut set) = reasoning_rejections().lock() {
         set.insert(key);
     }
+}
+
+/// Whether the endpoint refused `level` for `model` since the app started.
+pub(crate) fn thinking_refused(
+    provider: &PostProcessProvider,
+    model: &str,
+    level: Thinking,
+) -> bool {
+    is_known_rejected(&endpoint_key(provider, model, level))
 }
 
 #[derive(Debug, Serialize)]
@@ -177,8 +209,8 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
 /// Per-call choices for a chat completion request.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChatOptions {
-    /// Ask the endpoint to skip reasoning/thinking.
-    pub disable_reasoning: bool,
+    /// How much the model is asked to think.
+    pub thinking: Thinking,
     /// Give up on connecting (DNS, TCP and TLS) after this long. `None` = no
     /// limit of its own.
     pub connect_timeout: Option<Duration>,
@@ -390,12 +422,12 @@ pub async fn send_chat_completion(
 /// When json_schema is provided, uses structured outputs mode.
 /// system_prompt is used as the system message when provided.
 ///
-/// When options.disable_reasoning is set, the request carries the reasoning-disable
+/// Unless options.thinking is the default, the request carries the reasoning
 /// fields the endpoint is expected to understand. Not every OpenAI-compatible
 /// endpoint accepts them (DeepSeek, Gemini's compat layer, and some OpenRouter
 /// upstreams reject with 400), so a 400/422 answer to such a request triggers
 /// one retry without the fields, and the rejection is remembered per
-/// (base_url, model) so later requests skip the failing attempt entirely.
+/// (base_url, model, level) so later requests skip the failing attempt entirely.
 pub async fn send_chat_completion_with_schema(
     provider: &PostProcessProvider,
     api_key: String,
@@ -447,9 +479,9 @@ pub async fn send_chat_completion_with_schema(
         },
     });
 
-    let key = endpoint_key(provider, model);
-    let reasoning = if options.disable_reasoning && !is_known_rejected(&key) {
-        reasoning_disable_params(provider)
+    let key = endpoint_key(provider, model, options.thinking);
+    let reasoning = if !is_known_rejected(&key) {
+        reasoning_params(provider, options.thinking)
     } else {
         ReasoningParams::default()
     };
@@ -476,7 +508,7 @@ pub async fn send_chat_completion_with_schema(
         sanitized_url(response.url())
     );
 
-    // A 400/422 on a request carrying reasoning-disable fields is almost always
+    // A 400/422 on a request carrying reasoning fields is almost always
     // the endpoint rejecting those fields — retry once without them.
     if !status.is_success()
         && matches!(status.as_u16(), 400 | 422)
@@ -486,7 +518,8 @@ pub async fn send_chat_completion_with_schema(
             report_reqwest_error("Failed to read reasoning rejection response", &e)
         });
         info!(
-            "Endpoint rejected request with reasoning disabled (status {}): {}. Retrying without reasoning fields",
+            "Endpoint rejected request with thinking {:?} (status {}): {}. Retrying without reasoning fields",
+            options.thinking,
             status,
             api_error_codes(&error_text)
         );
@@ -765,33 +798,67 @@ mod tests {
         assert!(json.get("thinking").is_none());
     }
 
-    #[test]
-    fn custom_provider_uses_top_level_reasoning_effort() {
-        let params = reasoning_disable_params(&provider("custom", "http://localhost:11434/v1"));
-        let json = request_json(params);
-        assert_eq!(json["reasoning_effort"], "none");
-        assert!(json.get("reasoning").is_none());
-        assert!(json.get("thinking").is_none());
+    /// The fields a request to `provider` carries at each level.
+    fn fields(id: &str, base_url: &str, level: Thinking) -> Value {
+        let mut json = request_json(reasoning_params(&provider(id, base_url), level));
+        let object = json.as_object_mut().unwrap();
+        for field in ["model", "messages", "stream"] {
+            object.remove(field);
+        }
+        json
     }
 
     #[test]
-    fn openrouter_uses_nested_reasoning_object() {
-        let params =
-            reasoning_disable_params(&provider("openrouter", "https://openrouter.ai/api/v1"));
-        let json = request_json(params);
-        assert!(json.get("reasoning_effort").is_none());
-        assert_eq!(json["reasoning"]["effort"], "none");
-        assert_eq!(json["reasoning"]["exclude"], true);
-        assert!(json.get("thinking").is_none());
+    fn every_level_maps_to_the_field_of_its_endpoint() {
+        use serde_json::json;
+        use Thinking::*;
+        let words = [
+            (Off, "none"),
+            (Low, "low"),
+            (Medium, "medium"),
+            (High, "high"),
+        ];
+        for (id, url) in [
+            ("custom", "http://localhost:11434/v1"),
+            ("cliproxy", "http://127.0.0.1:8317/v1"),
+            (
+                "gemini",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            ),
+            ("groq", "https://api.groq.com/openai/v1"),
+        ] {
+            for (level, word) in words {
+                assert_eq!(fields(id, url, level), json!({ "reasoning_effort": word }));
+            }
+        }
+        for (level, word) in words {
+            assert_eq!(
+                fields("openrouter", "https://openrouter.ai/api/v1", level),
+                json!({ "reasoning": { "effort": word, "exclude": true } })
+            );
+        }
+        let disabled = json!({ "thinking": { "type": "disabled" } });
+        let deepseek = "https://api.deepseek.com";
+        assert_eq!(fields("custom", deepseek, Off), disabled);
+        assert_eq!(
+            fields("custom", deepseek, High),
+            json!({ "reasoning_effort": "high" })
+        );
+        assert_eq!(
+            fields("anthropic", "https://api.anthropic.com/v1", Off),
+            disabled
+        );
     }
 
     #[test]
-    fn deepseek_base_url_uses_thinking_disabled() {
-        let params = reasoning_disable_params(&provider("custom", "https://api.deepseek.com"));
-        let json = request_json(params);
-        assert!(json.get("reasoning_effort").is_none());
-        assert!(json.get("reasoning").is_none());
-        assert_eq!(json["thinking"]["type"], "disabled");
+    fn the_model_default_sends_no_field() {
+        for id in ["custom", "openrouter", "anthropic", "gemini"] {
+            assert_eq!(
+                fields(id, "https://api.deepseek.com", Thinking::Default),
+                serde_json::json!({}),
+                "{id}"
+            );
+        }
     }
 
     #[test]
@@ -810,14 +877,94 @@ mod tests {
     }
 
     #[test]
-    fn rejection_memo_is_keyed_by_base_url_and_model() {
+    fn rejection_memo_is_keyed_by_base_url_model_and_level() {
         let deepseek = provider("custom", "https://api.deepseek.com/");
-        let key = endpoint_key(&deepseek, "deepseek-chat");
-        assert_eq!(key, "https://api.deepseek.com|deepseek-chat");
+        let key = endpoint_key(&deepseek, "deepseek-chat", Thinking::Off);
+        assert_eq!(key, "https://api.deepseek.com|deepseek-chat|Off");
         assert!(!is_known_rejected(&key));
         remember_rejection(key.clone());
-        assert!(is_known_rejected(&key));
-        // A different model on the same endpoint is tracked separately
-        assert!(!is_known_rejected(&endpoint_key(&deepseek, "other-model")));
+        assert!(thinking_refused(&deepseek, "deepseek-chat", Thinking::Off));
+        // Another level or model on the same endpoint is tracked separately
+        assert!(!thinking_refused(&deepseek, "deepseek-chat", Thinking::Low));
+        assert!(!thinking_refused(&deepseek, "other-model", Thinking::Off));
+    }
+
+    /// A stand-in endpoint that answers 400 to any request carrying
+    /// `reasoning_effort` other than "low". Returns its address and the
+    /// `reasoning_effort` of every request it got.
+    async fn serve_refusing_endpoint() -> (String, std::sync::Arc<Mutex<Vec<Value>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut data = Vec::new();
+                let body: Value = loop {
+                    let mut chunk = [0_u8; 4096];
+                    let n = stream.read(&mut chunk).await.unwrap();
+                    assert!(n > 0, "request cut off");
+                    data.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&data);
+                    if let Some((_, body)) = text.split_once("\r\n\r\n") {
+                        if let Ok(body) = serde_json::from_str(body) {
+                            break body;
+                        }
+                    }
+                };
+                let effort = body["reasoning_effort"].clone();
+                let refuse = !effort.is_null() && effort != "low";
+                log.lock().unwrap().push(effort);
+                let (status, answer) = if refuse {
+                    ("400 Bad Request", r#"{"error":{"code":400}}"#)
+                } else {
+                    ("200 OK", r#"{"choices":[{"message":{"content":"ok"}}]}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn a_refused_level_is_retried_without_it_and_remembered_per_level() {
+        use serde_json::json;
+        let (url, seen) = serve_refusing_endpoint().await;
+        let custom = provider("custom", &url);
+        let ask = |level| {
+            let custom = custom.clone();
+            async move {
+                let options = ChatOptions {
+                    thinking: level,
+                    ..Default::default()
+                };
+                send_chat_completion(&custom, String::new(), "m", "hi".to_string(), options)
+                    .await
+                    .unwrap()
+            }
+        };
+        let sent = || std::mem::take(&mut *seen.lock().unwrap());
+
+        // Refused: the retry goes out without the field and answers.
+        assert_eq!(ask(Thinking::Off).await.as_deref(), Some("ok"));
+        assert_eq!(sent(), [json!("none"), Value::Null]);
+        assert!(thinking_refused(&custom, "m", Thinking::Off));
+        // Remembered: the doomed attempt is skipped.
+        ask(Thinking::Off).await;
+        assert_eq!(sent(), [Value::Null]);
+        // Another level is tried afresh, taken or refused on its own.
+        ask(Thinking::Low).await;
+        assert_eq!(sent(), [json!("low")]);
+        assert!(!thinking_refused(&custom, "m", Thinking::Low));
+        ask(Thinking::High).await;
+        assert_eq!(sent(), [json!("high"), Value::Null]);
+        ask(Thinking::Default).await;
+        assert_eq!(sent(), [Value::Null]);
+        assert!(!thinking_refused(&custom, "m", Thinking::Default));
     }
 }

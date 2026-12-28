@@ -51,6 +51,8 @@ const toConfig = (view: AtypeConfigView): AtypeConfig => ({
   llm_fallback_api_keys: {},
   llm_fallback_base_urls: {},
   llm_main_wait_secs: null,
+  // Edited with setLlmThinking; the backend keeps the stored one.
+  llm_thinking: { main: {}, fallback: {} },
 });
 
 const errorText = (error: unknown) =>
