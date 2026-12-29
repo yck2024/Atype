@@ -512,8 +512,8 @@ pub struct Sent {
 /// 422 is tried again with less, in the order of [`SHAPES`], so that the text
 /// gets rewritten whichever was refused. A refusal is remembered at once, so
 /// that a time budget that runs out does not mean the same tries next time, and
-/// forgotten when it ends in an error all the same: then they were not the
-/// problem.
+/// forgotten when even the last try is rejected: then they were not the
+/// problem. A busy, failing or unreachable server says nothing either way.
 pub async fn send(
     client: &reqwest::Client,
     url: &str,
@@ -528,24 +528,21 @@ pub async fn send(
         _ => Map::new(),
     };
     let body = object(body);
-    let thinking = if takes_over_thinking(&fields) {
-        Map::new()
-    } else {
-        object(thinking)
-    };
+    let thinking = object(thinking);
+    let takeover = takes_over_thinking(&fields);
     let key = format!("{endpoint}|{}", Value::Object(fields.clone()));
     let known = refused().get(&key).cloned().unwrap_or_default();
     let all: Vec<Shape> = SHAPES
         .into_iter()
-        .filter(|(with_thinking, _)| !with_thinking || !thinking.is_empty())
+        .filter(|&(with_thinking, with_fields)| {
+            // The user's own thinking field stands in for Atype's.
+            !with_thinking || (!thinking.is_empty() && !(with_fields && takeover))
+        })
         .collect();
-    let mut shapes = all.clone();
+    // The last shape is never remembered as refused, so one is always left.
+    let mut shapes = all;
     shapes.retain(|shape| !known.shapes.contains(shape));
     let mut refusal = known.fields;
-    if shapes.is_empty() {
-        shapes = all;
-        refusal = None;
-    }
     let forget = || {
         refused().remove(&key);
         let mut note = exchange.note_mut();
@@ -570,17 +567,12 @@ pub async fn send(
         if with_fields {
             request.extend(fields.clone());
         }
-        let response = client
-            .post(url)
-            .json(&request)
-            .send()
-            .await
-            .inspect_err(|_| forget())?;
+        let response = client.post(url).json(&request).send().await?;
         let status = response.status();
         debug!("Chat completion response received with status {status}");
         let retry = matches!(status.as_u16(), 400 | 422) && index + 1 < shapes.len();
         if !retry {
-            if !status.is_success() {
+            if matches!(status.as_u16(), 400 | 401 | 403 | 404 | 422) {
                 forget();
             }
             return Ok(Sent {

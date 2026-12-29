@@ -573,6 +573,8 @@ mod tests {
         /// 400 for a request with any of these names, naming it; else an answer
         /// after the given time.
         Refusing(&'static [&'static str], Duration),
+        /// The same refusal, and this status for a request without the names.
+        RefusingThen(&'static [&'static str], u16),
         /// An answer cut off at the length limit.
         Cut(&'static str),
     }
@@ -668,7 +670,7 @@ mod tests {
             serde_json::json!({ "choices": [{ "message": { "content": text } }] }).to_string()
         };
         let refused = match reply {
-            Refusing(names, _) => {
+            Refusing(names, _) | RefusingThen(names, _) => {
                 let sent = &seen.lock().unwrap().last().unwrap().body.clone();
                 names
                     .iter()
@@ -677,17 +679,21 @@ mod tests {
             }
             _ => None,
         };
+        let no = |name: &str| {
+            serde_json::json!({ "error": {
+                "type": "invalid_request_error",
+                "message": format!("Unknown {name} near PRIVATE words"),
+            } })
+            .to_string()
+        };
         let (status, body) = match reply {
             _ if lists_models => (200, r#"{"data":[{"id":"small"}]}"#.to_string()),
+            RefusingThen(_, status) => match refused {
+                Some(name) => (400, no(name)),
+                None => (status, "{}".to_string()),
+            },
             Refusing(_, delay) => match refused {
-                Some(name) => (
-                    400,
-                    serde_json::json!({ "error": {
-                        "type": "invalid_request_error",
-                        "message": format!("Unknown {name} near PRIVATE words"),
-                    } })
-                    .to_string(),
-                ),
+                Some(name) => (400, no(name)),
                 None => {
                     tokio::time::sleep(delay).await;
                     (200, completion("accepted"))
@@ -2402,6 +2408,51 @@ mod tests {
                 big(own.clone()),
                 big(own),
             ]
+        );
+    }
+
+    /// The user's own thinking field replaces Atype's, until it is refused:
+    /// then the request is the one without fields, not a bare one.
+    #[tokio::test]
+    async fn a_refused_thinking_field_of_the_users_brings_atypes_back() {
+        let server = Server::start(&[("big", Refusing(&["reasoning"], Duration::ZERO))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let cfg = with_fields(None, &[("cliproxy", r#"{"reasoning": 1}"#)], &[]);
+        for _ in 0..2 {
+            let (text, attempts) = with_cfg(&settings, &cfg).await;
+            assert_eq!(text.as_deref(), Some("accepted"));
+            assert_eq!(attempts[0].fields_refused, Some(400));
+        }
+        let none = serde_json::json!({ "reasoning_effort": "none" });
+        assert_eq!(
+            extras(&server),
+            [
+                big(serde_json::json!({ "reasoning": 1 })),
+                big(none.clone()),
+                big(none),
+            ]
+        );
+    }
+
+    /// Too many requests says nothing about which field was wrong.
+    #[tokio::test]
+    async fn a_later_busy_server_does_not_hide_a_refusal() {
+        let server = Server::start(&[("big", RefusingThen(&["foo"], 429))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let cfg = with_fields(None, &[("cliproxy", r#"{"foo": 1}"#)], &[]);
+        let (text, attempts) = with_cfg(&settings, &cfg).await;
+        assert_eq!(text, None);
+        assert_eq!(attempts[0].http_status, Some(429));
+        assert_eq!(attempts[0].fields_refused, Some(400));
+
+        server.set(&[("big", Refusing(&["foo"], Duration::ZERO))]);
+        server.seen.lock().unwrap().clear();
+        let (text, attempts) = with_cfg(&settings, &cfg).await;
+        assert_eq!(text.as_deref(), Some("accepted"));
+        assert_eq!(attempts[0].fields_refused, Some(400));
+        assert_eq!(
+            extras(&server),
+            [big(serde_json::json!({ "reasoning_effort": "none" }))]
         );
     }
 

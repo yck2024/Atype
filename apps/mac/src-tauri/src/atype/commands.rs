@@ -421,8 +421,9 @@ pub fn set_llm_fallback_base_url(
     Ok(base_url)
 }
 
-/// The request parameters of one model, as the field under it shows them.
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+/// The request parameters of one model, as the field under it shows them. No
+/// `Debug`: it holds the field's content.
+#[derive(Clone, Serialize, Deserialize, Type)]
 pub struct RequestFieldsView {
     /// As typed.
     pub text: String,

@@ -74,6 +74,6 @@ export const statusText = (
     why: status.kind === "fallback" ? mainReason(t, status.main) : "",
   });
   return fieldsRefused(status)
-    ? `${line} · ${t(`${key}.withoutFields`)}`
+    ? `${line} · ${t("settings.history.ai.withoutFields")}`
     : line;
 };
