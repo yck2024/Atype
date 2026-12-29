@@ -191,6 +191,9 @@ export const RequestFields: React.FC<RequestFieldsProps> = ({
               ))}
             </div>
           )}
+          {view.examples.some(({ id }) => id === "no_thinking_vllm") && (
+            <p className="text-xs text-mid-gray">{t(`${KEY}.vllmOnly`)}</p>
+          )}
         </div>
       )}
     </div>

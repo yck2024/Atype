@@ -863,7 +863,7 @@ mod tests {
         assert!(!main.sent);
         assert!(matches!(main.problem, Some(Problem::Syntax { .. })));
         let ids = |view: &RequestFieldsView| view.examples.iter().map(|e| e.id).collect::<Vec<_>>();
-        assert!(ids(&main).contains(&ExampleId::NoThinkingVllm));
+        assert!(ids(&main).is_empty());
 
         let backup = fields_view(&settings, &cfg, Role::Fallback, "custom");
         assert_eq!(backup.problem, None);

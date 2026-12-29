@@ -661,8 +661,9 @@
         "examples": "Examples:",
         "example": {
           "low_thinking": "Low thinking",
-          "no_thinking_vllm": "No thinking (vLLM, Qwen)"
+          "no_thinking_vllm": "No thinking (vLLM)"
         },
+        "vllmOnly": "The vLLM example is for vLLM servers, not for Ollama.",
         "problem": {
           "syntax": "Line {{line}}, character {{column}}: this is not valid JSON.",
           "not_object": "Wrap it in braces, like {\"temperature\": 0}.",

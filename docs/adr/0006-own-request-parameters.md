@@ -35,16 +35,19 @@
 
 點一下就加進欄位。依實際網址選，2026-12-29 對照官方文件：
 
-| 網址                | 範例                                                                   | 依據                                                                                                                   |
-| ------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Gemini              | 少思考：`reasoning_effort: "low"`                                      | [OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai)                                                   |
-| OpenRouter          | 少思考：`reasoning: {effort: "low", exclude: true}`                    | [Reasoning Tokens](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)                                  |
-| Groq                | 少思考：`reasoning_effort: "low"`（只有部分模型接受，例如 gpt-oss）    | [API Reference](https://console.groq.com/docs/api-reference)                                                           |
-| CLI Proxy、OpenAI   | 少思考：`reasoning_effort: "low"`                                      | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) |
-| Anthropic、DeepSeek | 沒有                                                                   |                                                                                                                        |
-| 其他自訂網址        | 不思考（vLLM、Qwen）：`chat_template_kwargs: {enable_thinking: false}` | [vLLM](https://docs.vllm.ai/en/latest/features/reasoning_outputs.html)                                                 |
+| 網址                   | 範例                                                                | 依據                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Gemini                 | 少思考：`reasoning_effort: "low"`                                   | [OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai)                                                   |
+| OpenRouter             | 少思考：`reasoning: {effort: "low", exclude: true}`                 | [Reasoning Tokens](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)                                  |
+| Groq                   | 少思考：`reasoning_effort: "low"`（只有部分模型接受，例如 gpt-oss） | [API Reference](https://console.groq.com/docs/api-reference)                                                           |
+| CLI Proxy、OpenAI      | 少思考：`reasoning_effort: "low"`                                   | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) |
+| Anthropic、DeepSeek    | 沒有                                                                |                                                                                                                        |
+| Ollama（連接埠 11434） | 沒有                                                                |                                                                                                                        |
+| 其他自訂網址           | 不思考（vLLM）：`chat_template_kwargs: {enable_thinking: false}`    | [vLLM](https://docs.vllm.ai/en/latest/features/reasoning_outputs.html)                                                 |
 
 和 Atype 自己送的相同的「不思考」（[ADR 0005](0005-no-thinking.md)）不做範例：成功時沒有任何差別，寫進欄位卻讓 Atype 不再送自己的那份，被拒時也就沒有重試。沒有範例的網址只有欄位裡的提示文字。
+
+vLLM 範例只給 vLLM 伺服器，按鈕下方寫明不適用 Ollama：Ollama 會忽略 `chat_template_kwargs`，欄位裡有它又讓 Atype 不送自己的 `reasoning_effort`，模型反而照預設思考。所以連接埠 11434 不提供。合併規則不變，手打同樣內容仍照上面的規則。
 
 模型不支援的值會照上面的規則當一般錯誤處理。
 

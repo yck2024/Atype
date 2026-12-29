@@ -153,8 +153,10 @@ pub fn examples(provider: &PostProcessProvider) -> Vec<Example> {
         || at("cliproxy", "api.openai.com")
     {
         vec![(LowThinking, json!({ "reasoning_effort": "low" }))]
+    } else if url.contains(":11434") {
+        Vec::new()
     } else {
-        // Ollama, vLLM and other OpenAI-compatible servers.
+        // vLLM and other OpenAI-compatible servers.
         vec![(
             NoThinkingVllm,
             json!({ "chat_template_kwargs": { "enable_thinking": false } }),
@@ -401,7 +403,7 @@ mod tests {
             )]
         );
         assert_eq!(
-            shown("custom", "http://localhost:11434/v1"),
+            shown("custom", "http://localhost:8000/v1"),
             [(
                 NoThinkingVllm,
                 json!({"chat_template_kwargs": {"enable_thinking": false}})
@@ -411,6 +413,8 @@ mod tests {
             ("anthropic", "https://api.anthropic.com/v1"),
             ("custom", "https://api.anthropic.com/v1"),
             ("custom", "https://api.deepseek.com"),
+            ("custom", "http://localhost:11434/v1"),
+            ("custom", "http://127.0.0.1:11434/v1"),
             ("apple_intelligence", "apple-intelligence://local"),
         ] {
             assert_eq!(shown(id, url), [], "{id} {url}");

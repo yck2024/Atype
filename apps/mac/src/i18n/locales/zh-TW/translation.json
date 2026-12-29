@@ -661,8 +661,9 @@
         "examples": "範例：",
         "example": {
           "low_thinking": "少思考",
-          "no_thinking_vllm": "不思考（vLLM、Qwen）"
+          "no_thinking_vllm": "不思考（vLLM）"
         },
+        "vllmOnly": "vLLM 範例只適用 vLLM 伺服器，不適用 Ollama。",
         "problem": {
           "syntax": "第 {{line}} 行第 {{column}} 個字：不是正確的 JSON。",
           "not_object": "要用大括號包起來，例如 {\"temperature\": 0}。",
