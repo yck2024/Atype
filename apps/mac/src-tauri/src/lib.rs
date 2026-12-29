@@ -802,6 +802,8 @@ pub fn run(cli_args: CliArgs) {
             atype::commands::get_llm_fallback_base_url,
             atype::commands::set_llm_fallback_base_url,
             atype::commands::fetch_llm_fallback_models,
+            atype::commands::get_llm_request_fields,
+            atype::commands::set_llm_request_fields,
             atype::commands::switch_to_main_llm,
             atype::commands::atype_polish,
             atype::commands::export_dictionary_csv,

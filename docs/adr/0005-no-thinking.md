@@ -21,7 +21,7 @@
 | Gemini，模型名含 `gemini-2.5` | `reasoning_effort: "none"`                   | [Gemini OpenAI 相容](https://ai.google.dev/gemini-api/docs/openai)                                                     |
 | Gemini，其他模型              | `reasoning_effort: "minimal"`                | 同上：Gemini 3 與 4 關不掉，`minimal` 是最低程度                                                                       |
 
-Apple Intelligence 不經過這條路。
+Apple Intelligence 不經過這條路。使用者自己加的請求參數寫了怎麼思考時，Atype 不送上表的欄位（[ADR 0006](0006-own-request-parameters.md)）。
 
 端點回 400 或 422 時照舊拿掉欄位再試一次；重試成功就記住這個網址和模型，重開 App 前不再送。畫面上不顯示任何訊息。
 

@@ -647,6 +647,29 @@
         "cancel": "Cancel",
         "selectToEdit": "Select a prompt above to view and edit its details.",
         "createFirst": "Click 'Create New Prompt' above to create your first post-processing prompt."
+      },
+      "requestFields": {
+        "advanced": "Advanced",
+        "isSet": "· extra parameters set",
+        "hasProblem": "has a problem",
+        "label": {
+          "main": "Extra request parameters (JSON), main model",
+          "fallback": "Extra request parameters (JSON), fallback model"
+        },
+        "differ": "Atype already asks for as little thinking as it can; a thinking field here replaces that. Saved per provider. Names differ by provider; some ignore names they do not know.",
+        "placeholder": "Empty: nothing extra is sent",
+        "examples": "Examples:",
+        "example": {
+          "low_thinking": "Low thinking",
+          "no_thinking_vllm": "No thinking (vLLM)"
+        },
+        "vllmOnly": "The vLLM example is for vLLM servers, not for Ollama.",
+        "problem": {
+          "syntax": "Line {{line}}, character {{column}}: this is not valid JSON.",
+          "not_object": "Wrap it in braces, like {\"temperature\": 0}.",
+          "protected": "Atype sets \"{{name}}\" itself. Remove it."
+        },
+        "nothingSent": "Not sent. Nothing extra is sent."
       }
     },
     "history": {

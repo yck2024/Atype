@@ -44,6 +44,7 @@ pub mod japanese;
 pub mod live_preview;
 pub mod model_gate;
 pub mod prompts;
+pub mod request_fields;
 pub mod shared;
 pub mod style;
 pub mod update;

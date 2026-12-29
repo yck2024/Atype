@@ -4,9 +4,10 @@
 //! second-brain JSONL file written by [`super::brain`]; Handy's own settings
 //! store is not touched.
 
-use super::attempts::{self, LlmPatterns};
+use super::attempts::{self, LlmPatterns, Role};
 use super::config::{self, AtypeConfig};
 use super::fallback::LlmFallback;
+use super::request_fields::{self, Example, Problem};
 use crate::managers::history::HistoryManager;
 use crate::settings::{AppSettings, RecordingRetentionPeriod};
 use chrono::{DateTime, Datelike, Local};
@@ -127,6 +128,8 @@ fn sanitize(mut incoming: AtypeConfig, stored: &AtypeConfig) -> AtypeConfig {
     incoming.llm_fallback_base_urls = stored.llm_fallback_base_urls.clone();
     incoming.llm_main_wait_secs = stored.llm_main_wait_secs;
     incoming.llm_timeout_stays_on_fallback = stored.llm_timeout_stays_on_fallback;
+    incoming.llm_request_fields = stored.llm_request_fields.clone();
+    incoming.llm_fallback_request_fields = stored.llm_fallback_request_fields.clone();
     incoming.short_skip_chars = incoming.short_skip_chars.min(SHORT_SKIP_MAX_CHARS);
     incoming.dictionary = super::dictionary::sanitize(incoming.dictionary);
     incoming.command_timeout_ms = incoming
@@ -418,6 +421,95 @@ pub fn set_llm_fallback_base_url(
     Ok(base_url)
 }
 
+/// The request parameters of one model, as the field under it shows them. No
+/// `Debug`: it holds the field's content.
+#[derive(Clone, Serialize, Deserialize, Type)]
+pub struct RequestFieldsView {
+    /// As typed.
+    pub text: String,
+    /// Whether `text` adds anything to the request.
+    pub sent: bool,
+    /// Why `text` is not used.
+    pub problem: Option<Problem>,
+    pub examples: Vec<Example>,
+}
+
+fn fields_view(
+    settings: &AppSettings,
+    cfg: &AtypeConfig,
+    role: Role,
+    provider_id: &str,
+) -> RequestFieldsView {
+    let mut settings = settings.clone();
+    let fields = match role {
+        Role::Main => &cfg.llm_request_fields,
+        Role::Fallback => {
+            super::fallback::use_own_endpoint(&mut settings, cfg, provider_id);
+            &cfg.llm_fallback_request_fields
+        }
+    };
+    let examples = settings
+        .post_process_provider(provider_id)
+        .map(request_fields::examples)
+        .unwrap_or_default();
+    let text = fields.get(provider_id);
+    RequestFieldsView {
+        sent: fields.used(provider_id).is_some(),
+        problem: request_fields::parse(&text).err(),
+        text,
+        examples,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_llm_request_fields(
+    app: AppHandle,
+    role: Role,
+    provider_id: String,
+) -> Result<RequestFieldsView, String> {
+    let settings = crate::settings::get_settings(&app);
+    Ok(fields_view(
+        &settings,
+        &config::load(&app),
+        role,
+        &provider_id,
+    ))
+}
+
+/// Keep the request parameters typed for a model, usable or not; only usable
+/// text is ever sent.
+#[tauri::command]
+#[specta::specta]
+pub fn set_llm_request_fields(
+    app: AppHandle,
+    role: Role,
+    provider_id: String,
+    text: String,
+) -> Result<RequestFieldsView, String> {
+    let settings = crate::settings::get_settings(&app);
+    if settings.post_process_provider(&provider_id).is_none() {
+        return Err(format!("Provider '{provider_id}' not found"));
+    }
+    let changed = config::update(&app, |cfg| {
+        let fields = match role {
+            Role::Main => &mut cfg.llm_request_fields,
+            Role::Fallback => &mut cfg.llm_fallback_request_fields,
+        };
+        fields.save(&provider_id, &text)
+    })?;
+    // The fallback may have been put first because of the old parameters.
+    if changed {
+        super::fallback::switch_to_main(&app);
+    }
+    Ok(fields_view(
+        &settings,
+        &config::load(&app),
+        role,
+        &provider_id,
+    ))
+}
+
 /// The models `provider_id` offers the fallback, asked at its own address and
 /// with its own key, as far as it has them.
 #[tauri::command]
@@ -569,6 +661,7 @@ fn aggregate(lines: impl Iterator<Item = String>, now: DateTime<Local>) -> Atype
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atype::request_fields::ExampleId;
     use chrono::TimeZone;
 
     fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Local> {
@@ -736,6 +829,46 @@ mod tests {
         let cfg = sanitize(AtypeConfig::default(), &stored);
         assert_eq!(cfg.llm_fallback_api_keys, stored.llm_fallback_api_keys);
         assert_eq!(cfg.llm_fallback_base_urls, stored.llm_fallback_base_urls);
+    }
+
+    #[test]
+    fn sanitize_keeps_the_stored_request_fields() {
+        let mut stored = AtypeConfig::default();
+        stored.llm_request_fields.save("gemini", r#"{"a": 1}"#);
+        stored
+            .llm_fallback_request_fields
+            .save("gemini", r#"{"b": 2}"#);
+        let cfg = sanitize(AtypeConfig::default(), &stored);
+        assert_eq!(cfg.llm_request_fields, stored.llm_request_fields);
+        assert_eq!(
+            cfg.llm_fallback_request_fields,
+            stored.llm_fallback_request_fields
+        );
+    }
+
+    #[test]
+    fn each_role_sees_its_own_fields_and_the_examples_for_its_address() {
+        let settings = AppSettings::default();
+        let mut cfg = AtypeConfig::default();
+        cfg.llm_request_fields.save("custom", r#"{"a": "#);
+        cfg.llm_fallback_request_fields
+            .save("custom", r#"{"b": 2}"#);
+        cfg.llm_fallback_base_urls.insert(
+            "custom".to_string(),
+            "https://openrouter.ai/api/v1".to_string(),
+        );
+
+        let main = fields_view(&settings, &cfg, Role::Main, "custom");
+        assert_eq!(main.text, r#"{"a": "#);
+        assert!(!main.sent);
+        assert!(matches!(main.problem, Some(Problem::Syntax { .. })));
+        let ids = |view: &RequestFieldsView| view.examples.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert!(ids(&main).is_empty());
+
+        let backup = fields_view(&settings, &cfg, Role::Fallback, "custom");
+        assert_eq!(backup.problem, None);
+        assert!(backup.sent);
+        assert_eq!(ids(&backup), [ExampleId::LowThinking]);
     }
 
     #[test]

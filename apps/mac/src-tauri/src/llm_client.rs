@@ -1,4 +1,5 @@
 use crate::atype::attempts::{ErrorKind, Why};
+use crate::atype::request_fields::{self, Fields};
 use crate::settings::PostProcessProvider;
 use log::{debug, error, info};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, REFERER, USER_AGENT};
@@ -188,11 +189,13 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
 }
 
 /// Per-call choices for a chat completion request.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ChatOptions {
+#[derive(Clone, Copy, Default)]
+pub struct ChatOptions<'a> {
     /// Give up on connecting (DNS, TCP and TLS) after this long. `None` = no
     /// limit of its own.
     pub connect_timeout: Option<Duration>,
+    /// Atype: the user's own request parameters.
+    pub fields: Option<&'a Fields>,
 }
 
 /// Create an HTTP client with provider-specific headers
@@ -392,7 +395,7 @@ pub async fn send_chat_completion(
     api_key: String,
     model: &str,
     prompt: String,
-    options: ChatOptions,
+    options: ChatOptions<'_>,
 ) -> Result<Option<String>, ChatError> {
     send_chat_completion_with_schema(provider, api_key, model, prompt, None, None, options).await
 }
@@ -413,7 +416,7 @@ pub async fn send_chat_completion_with_schema(
     user_content: String,
     system_prompt: Option<String>,
     json_schema: Option<Value>,
-    options: ChatOptions,
+    options: ChatOptions<'_>,
 ) -> Result<Option<String>, ChatError> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
@@ -458,7 +461,11 @@ pub async fn send_chat_completion_with_schema(
     });
 
     let key = endpoint_key(provider, model);
-    let reasoning = if is_known_rejected(&key) {
+    let reasoning = if is_known_rejected(&key)
+        || options
+            .fields
+            .is_some_and(request_fields::takes_over_thinking)
+    {
         ReasoningParams::default()
     } else {
         reasoning_disable_params(provider, model)
@@ -472,9 +479,20 @@ pub async fn send_chat_completion_with_schema(
         reasoning,
     };
 
-    let mut response = client
-        .post(&url)
-        .json(&request_body)
+    // Atype: the user's names go on top of Atype's; without any, the request
+    // is serialized as before.
+    let post = |request: &ChatCompletionRequest| match options.fields {
+        None => client.post(&url).json(request),
+        Some(own) => {
+            let mut body = serde_json::to_value(request).unwrap_or_default();
+            if let Some(body) = body.as_object_mut() {
+                body.extend(own.clone());
+            }
+            client.post(&url).json(&body)
+        }
+    };
+
+    let mut response = post(&request_body)
         .send()
         .await
         .map_err(|e| ChatError::request("HTTP request failed", &e))?;
@@ -502,9 +520,7 @@ pub async fn send_chat_completion_with_schema(
         );
 
         request_body.reasoning = ReasoningParams::default();
-        response = client
-            .post(&url)
-            .json(&request_body)
+        response = post(&request_body)
             .send()
             .await
             .map_err(|e| ChatError::request("HTTP retry failed", &e))?;
@@ -827,6 +843,29 @@ mod tests {
                     serde_json::json!({ "reasoning_effort": "minimal" }),
                     "{id} {model}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn no_example_repeats_what_is_sent_anyway() {
+        for (id, base_url, model) in [
+            ("anthropic", "https://api.anthropic.com/v1", "m"),
+            ("custom", "https://api.deepseek.com", "m"),
+            ("openrouter", "https://openrouter.ai/api/v1", "m"),
+            (
+                "gemini",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "gemini-2.5-flash",
+            ),
+            ("groq", "https://api.groq.com/openai/v1", "m"),
+            ("cliproxy", "http://127.0.0.1:8317/v1", "m"),
+            ("custom", "http://localhost:8000/v1", "m"),
+        ] {
+            let sent = no_thinking(id, base_url, model);
+            for example in request_fields::examples(&provider(id, base_url)) {
+                let example: Value = serde_json::from_str(&example.json).unwrap();
+                assert_ne!(example, sent, "{id} {model}");
             }
         }
     }

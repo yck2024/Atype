@@ -647,6 +647,29 @@
         "cancel": "取消",
         "selectToEdit": "選擇上方的提示詞以檢視和編輯其詳細資訊",
         "createFirst": "點選上方的「建立新提示詞」來建立您的第一個後處理提示詞"
+      },
+      "requestFields": {
+        "advanced": "進階",
+        "isSet": "· 已加額外參數",
+        "hasProblem": "有錯誤",
+        "label": {
+          "main": "主要模型的額外請求參數（JSON）",
+          "fallback": "備援模型的額外請求參數（JSON）"
+        },
+        "differ": "Atype 本來就要求盡量不思考，這裡寫思考欄位會取代它。依供應商分開儲存。各家欄位名稱不同，有些會忽略不認得的名稱。",
+        "placeholder": "留空：不多送任何參數",
+        "examples": "範例：",
+        "example": {
+          "low_thinking": "少思考",
+          "no_thinking_vllm": "不思考（vLLM）"
+        },
+        "vllmOnly": "vLLM 範例只適用 vLLM 伺服器，不適用 Ollama。",
+        "problem": {
+          "syntax": "第 {{line}} 行第 {{column}} 個字：不是正確的 JSON。",
+          "not_object": "要用大括號包起來，例如 {\"temperature\": 0}。",
+          "protected": "「{{name}}」由 Atype 設定，請拿掉。"
+        },
+        "nothingSent": "這段不會送出，目前不多送任何參數。"
       }
     },
     "history": {
