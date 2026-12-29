@@ -15,7 +15,7 @@
 
 use super::attempts::{ErrorKind, Recorder, Role, Why};
 use super::config::AtypeConfig;
-use super::request_fields::{Exchange, Fields};
+use super::request_fields::Fields;
 use crate::settings::{AppSettings, PostProcessProvider, APPLE_INTELLIGENCE_PROVIDER_ID};
 use chrono::NaiveDate;
 use log::{info, warn};
@@ -270,7 +270,7 @@ pub async fn rewrite(
             fields: main_fields,
             ..Trial::new(recorder, Role::Main, budget, None)
         };
-        return attempt(settings, text, &trial).await.0.ok().flatten();
+        return attempt(settings, text, &trial).await.ok().flatten();
     };
     let provider = fallback.post_process_provider_id.clone();
     use_own_endpoint(&mut fallback, cfg, &provider);
@@ -407,21 +407,19 @@ impl<'a> Trial<'a> {
     }
 }
 
-/// One attempt that must finish within its limit, and whether its answer was
-/// cut off.
+/// One attempt that must finish within its limit.
 async fn attempt(
     settings: &AppSettings,
     text: &str,
     trial: &Trial<'_>,
-) -> (Result<Option<String>, Elapsed>, bool) {
+) -> Result<Option<String>, Elapsed> {
     let pending = trial.recorder.start(trial.role, settings, trial.limit);
     let mut why = None;
-    let exchange = Exchange::new(trial.fields.clone());
     let call = crate::actions::post_process_transcription(
         settings,
         text,
         trial.connect_timeout,
-        &exchange,
+        trial.fields.as_ref(),
         &mut why,
     );
     let limit = trial.limit;
@@ -429,7 +427,7 @@ async fn attempt(
         .await
         .inspect_err(|_| warn!("Atype: LLM post-processing exceeded {limit:?}"));
     pending.finish(failure_of(&result, why));
-    (result, exchange.cut_off())
+    result
 }
 
 /// What to record about an attempt; `None` when it answered.
@@ -464,15 +462,10 @@ async fn ask(settings: &AppSettings, text: &str, trial: &Trial<'_>) -> Result<St
         return Err(Failure::NotDown);
     }
     match attempt(settings, text, trial).await {
-        (Ok(answer), cut_off) => answer
+        Ok(answer) => answer
             .filter(|answer| !answer.trim().is_empty())
-            // A cut-off answer says nothing about the model being down.
-            .ok_or(if cut_off {
-                Failure::NotDown
-            } else {
-                Failure::Down
-            }),
-        (Err(_), _) => Err(trial.on_timeout),
+            .ok_or(Failure::Down),
+        Err(_) => Err(trial.on_timeout),
     }
 }
 
@@ -2400,22 +2393,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cut_off_answer_is_not_pasted_when_fields_were_sent() {
-        let server = Server::start(&[("big", Cut("half a")), ("small", Text("from small"))]).await;
+    async fn an_answer_cut_at_the_length_limit_is_taken_with_fields_too() {
+        let server = Server::start(&[("big", Cut("half a"))]).await;
         let settings = settings("cliproxy", &server.url, "big");
-        let backup = fallback("cliproxy", "small");
-        let cfg = with_fields(Some(&backup), &[("cliproxy", r#"{"max_tokens": 1}"#)], &[]);
-        let order = Order::new();
-        let recorder = rec();
-        let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26), &recorder).await;
-        assert_eq!(text.as_deref(), Some("from small"));
-        let attempts = recorder.take().unwrap().attempts;
-        assert_eq!(attempts[0].error, Some(ErrorKind::Unusable));
-        // The model is not down.
-        assert!(!is_reversed(&order, &settings, &backup));
-
-        // Without fields the answer is taken as before.
-        let (text, _) = with_cfg(&settings, &config(None)).await;
+        let cfg = with_fields(None, &[("cliproxy", r#"{"temperature": 0}"#)], &[]);
+        let (text, attempts) = with_cfg(&settings, &cfg).await;
         assert_eq!(text.as_deref(), Some("half a"));
+        assert_eq!(attempts[0].error, None);
     }
 }

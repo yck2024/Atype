@@ -662,14 +662,11 @@
         "example": {
           "no_thinking": "No thinking",
           "low_thinking": "Low thinking",
-          "no_thinking_vllm": "No thinking (vLLM, Qwen)",
-          "answer_limit": "Limit answer length"
+          "no_thinking_vllm": "No thinking (vLLM, Qwen)"
         },
         "problem": {
           "syntax": "Line {{line}}, character {{column}}: this is not valid JSON.",
-          "too_long": "Too long: {{max}} characters at most.",
           "not_object": "Wrap it in braces, like {\"temperature\": 0}.",
-          "bad_name": "Name \"{{name}}\": use only letters, digits, _ . -",
           "protected": "Atype sets \"{{name}}\" itself. Remove it."
         },
         "nothingSent": "Not sent. Nothing extra is sent."

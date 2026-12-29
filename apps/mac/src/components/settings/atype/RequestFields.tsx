@@ -157,7 +157,6 @@ export const RequestFields: React.FC<RequestFieldsProps> = ({
             onBlur={flush}
             placeholder={t(`${KEY}.placeholder`)}
             aria-invalid={!!problem}
-            maxLength={4000}
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"

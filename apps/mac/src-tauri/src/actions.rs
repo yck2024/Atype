@@ -136,7 +136,7 @@ pub(crate) async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
     connect_timeout: Option<Duration>,
-    exchange: &crate::atype::request_fields::Exchange,
+    fields: Option<&crate::atype::request_fields::Fields>,
     why: &mut Option<Why>,
 ) -> Option<String> {
     if is_blank_transcription(transcription) {
@@ -218,7 +218,7 @@ pub(crate) async fn post_process_transcription(
 
     let options = crate::llm_client::ChatOptions {
         connect_timeout,
-        exchange: Some(exchange),
+        fields,
     };
 
     if provider.supports_structured_output {

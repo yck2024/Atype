@@ -662,14 +662,11 @@
         "example": {
           "no_thinking": "不思考",
           "low_thinking": "少思考",
-          "no_thinking_vllm": "不思考（vLLM、Qwen）",
-          "answer_limit": "限制回答長度"
+          "no_thinking_vllm": "不思考（vLLM、Qwen）"
         },
         "problem": {
           "syntax": "第 {{line}} 行第 {{column}} 個字：不是正確的 JSON。",
-          "too_long": "太長了，上限 {{max}} 個字。",
           "not_object": "要用大括號包起來，例如 {\"temperature\": 0}。",
-          "bad_name": "名稱「{{name}}」只能用英文字母、數字和 _ . -",
           "protected": "「{{name}}」由 Atype 設定，請拿掉。"
         },
         "nothingSent": "這段不會送出，目前不多送任何參數。"

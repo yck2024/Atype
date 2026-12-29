@@ -1,5 +1,5 @@
 use crate::atype::attempts::{ErrorKind, Why};
-use crate::atype::request_fields::{self, Exchange};
+use crate::atype::request_fields::{self, Fields};
 use crate::settings::PostProcessProvider;
 use log::{debug, error, info};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, REFERER, USER_AGENT};
@@ -144,9 +144,6 @@ struct ChatCompletionResponse {
 #[derive(Debug, Deserialize)]
 struct ChatChoice {
     message: ChatMessageResponse,
-    /// Atype: `length` = cut off. Any value, so that no answer is refused.
-    #[serde(default)]
-    finish_reason: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,14 +189,13 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
 }
 
 /// Per-call choices for a chat completion request.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ChatOptions<'a> {
     /// Give up on connecting (DNS, TCP and TLS) after this long. `None` = no
     /// limit of its own.
     pub connect_timeout: Option<Duration>,
-    /// Atype: the user's own request parameters, and whether the answer was
-    /// cut off.
-    pub exchange: Option<&'a Exchange>,
+    /// Atype: the user's own request parameters.
+    pub fields: Option<&'a Fields>,
 }
 
 /// Create an HTTP client with provider-specific headers
@@ -464,20 +460,16 @@ pub async fn send_chat_completion_with_schema(
         },
     });
 
-    // Atype: the user's own request parameters.
-    let exchange = options.exchange.filter(|e| e.fields().is_some());
-    let own = exchange.and_then(Exchange::fields);
-    if let Some(exchange) = exchange {
-        exchange.set_cut_off(false);
-    }
-
     let key = endpoint_key(provider, model);
-    let reasoning =
-        if is_known_rejected(&key) || own.is_some_and(request_fields::takes_over_thinking) {
-            ReasoningParams::default()
-        } else {
-            reasoning_disable_params(provider, model)
-        };
+    let reasoning = if is_known_rejected(&key)
+        || options
+            .fields
+            .is_some_and(request_fields::takes_over_thinking)
+    {
+        ReasoningParams::default()
+    } else {
+        reasoning_disable_params(provider, model)
+    };
 
     let mut request_body = ChatCompletionRequest {
         model: model.to_string(),
@@ -489,7 +481,7 @@ pub async fn send_chat_completion_with_schema(
 
     // Atype: the user's names go on top of Atype's; without any, the request
     // is serialized as before.
-    let post = |request: &ChatCompletionRequest| match own {
+    let post = |request: &ChatCompletionRequest| match options.fields {
         None => client.post(&url).json(request),
         Some(own) => {
             let mut body = serde_json::to_value(request).unwrap_or_default();
@@ -568,18 +560,6 @@ pub async fn send_chat_completion_with_schema(
         .json()
         .await
         .map_err(|e| ChatError::request("Failed to parse API response", &e))?;
-
-    // Atype: a small limit of the user's own must not paste half a dictation.
-    let cut_off = completion.choices.first().is_some_and(|choice| {
-        choice.finish_reason.as_ref().and_then(Value::as_str) == Some("length")
-    });
-    if let Some(exchange) = exchange.filter(|_| cut_off) {
-        exchange.set_cut_off(true);
-        return Err(ChatError {
-            why: (ErrorKind::Unusable, None),
-            message: "The answer was cut off at the length limit".to_string(),
-        });
-    }
 
     Ok(completion
         .choices

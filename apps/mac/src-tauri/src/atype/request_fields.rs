@@ -7,10 +7,6 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use specta::Type;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// The longest text that is used.
-pub const MAX_CHARS: usize = 2000;
 
 /// The object added to a request.
 pub type Fields = Map<String, Value>;
@@ -27,25 +23,16 @@ const THINKING: [&str; 5] = [
 ];
 /// Containers that may say it further down.
 const THINKING_INSIDE: [&str; 2] = ["chat_template_kwargs", "extra_body"];
-/// The cap of the "answer limit" example: far more than a dictation needs.
-const EXAMPLE_LIMIT: u32 = 4096;
 
 /// Why a text is not used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Problem {
-    TooLong {
-        max: u32,
-    },
     Syntax {
         line: u32,
         column: u32,
     },
     NotObject,
-    /// A name with anything but ASCII letters, digits, `_`, `.` and `-`.
-    BadName {
-        name: String,
-    },
     /// A name Atype sets itself.
     Protected {
         name: String,
@@ -54,24 +41,14 @@ pub enum Problem {
 
 /// The object `text` stands for; `None` when it adds nothing.
 pub fn parse(text: &str) -> Result<Option<Fields>, Problem> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if text.trim().is_empty() {
         return Ok(None);
-    }
-    if text.chars().count() > MAX_CHARS {
-        return Err(Problem::TooLong {
-            max: MAX_CHARS as u32,
-        });
     }
     let value = serde_json::from_str(text).map_err(|e| syntax_problem(text, &e))?;
     let Value::Object(fields) = value else {
         return Err(Problem::NotObject);
     };
     for name in fields.keys() {
-        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
-        if name.is_empty() || !name.chars().all(plain) {
-            return Err(Problem::BadName { name: name.clone() });
-        }
         if PROTECTED.iter().any(|p| name.eq_ignore_ascii_case(p)) {
             return Err(Problem::Protected { name: name.clone() });
         }
@@ -146,7 +123,6 @@ pub enum ExampleId {
     NoThinking,
     LowThinking,
     NoThinkingVllm,
-    AnswerLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -167,20 +143,12 @@ pub fn examples(provider: &PostProcessProvider, model: &str) -> Vec<Example> {
     let at = |id: &str, host: &str| provider.id == id || url.contains(host);
     let none = || json!({ "reasoning_effort": "none" });
     let low = || json!({ "reasoning_effort": "low" });
-    let limit = |name: &str| json!({ name: EXAMPLE_LIMIT });
 
     let list = if at("anthropic", "api.anthropic.com") || url.contains("api.deepseek.com") {
-        vec![
-            (NoThinking, json!({ "thinking": { "type": "disabled" } })),
-            (AnswerLimit, limit("max_tokens")),
-        ]
+        vec![(NoThinking, json!({ "thinking": { "type": "disabled" } }))]
     } else if at("openrouter", "openrouter.ai") {
         let effort = |effort: &str| json!({ "reasoning": { "effort": effort, "exclude": true } });
-        vec![
-            (NoThinking, effort("none")),
-            (LowThinking, effort("low")),
-            (AnswerLimit, limit("max_tokens")),
-        ]
+        vec![(NoThinking, effort("none")), (LowThinking, effort("low"))]
     } else if at("gemini", "generativelanguage.googleapis.com") {
         // Only 2.5 models can turn thinking off (ADR 0005).
         let off = model.to_lowercase().contains("gemini-2.5");
@@ -189,11 +157,7 @@ pub fn examples(provider: &PostProcessProvider, model: &str) -> Vec<Example> {
             .chain([(LowThinking, low())])
             .collect()
     } else if at("groq", "api.groq.com") || at("cliproxy", "api.openai.com") {
-        vec![
-            (NoThinking, none()),
-            (LowThinking, low()),
-            (AnswerLimit, limit("max_completion_tokens")),
-        ]
+        vec![(NoThinking, none()), (LowThinking, low())]
     } else {
         // Ollama, vLLM and other OpenAI-compatible servers.
         vec![
@@ -202,7 +166,6 @@ pub fn examples(provider: &PostProcessProvider, model: &str) -> Vec<Example> {
                 NoThinkingVllm,
                 json!({ "chat_template_kwargs": { "enable_thinking": false } }),
             ),
-            (AnswerLimit, limit("max_tokens")),
         ]
     };
     list.into_iter()
@@ -223,41 +186,6 @@ pub fn takes_over_thinking(fields: &Fields) -> bool {
                 inside.contains("think") || inside.contains("reasoning")
             }
     })
-}
-
-/// What one attempt adds to Atype's request, and whether its answer was cut
-/// off at the length limit.
-pub struct Exchange {
-    fields: Option<Fields>,
-    cut_off: AtomicBool,
-}
-
-/// Never the content.
-impl std::fmt::Debug for Exchange {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Exchange")
-    }
-}
-
-impl Exchange {
-    pub fn new(fields: Option<Fields>) -> Self {
-        Self {
-            fields,
-            cut_off: AtomicBool::new(false),
-        }
-    }
-
-    pub fn fields(&self) -> Option<&Fields> {
-        self.fields.as_ref()
-    }
-
-    pub fn cut_off(&self) -> bool {
-        self.cut_off.load(Ordering::Relaxed)
-    }
-
-    pub fn set_cut_off(&self, cut_off: bool) {
-        self.cut_off.store(cut_off, Ordering::Relaxed);
-    }
 }
 
 #[cfg(test)]
@@ -337,30 +265,10 @@ mod tests {
     }
 
     #[test]
-    fn a_look_alike_name_is_refused() {
-        for name in ["ſtream", "modeＬ", "a b", ""] {
-            let text = json!({ name: true }).to_string();
-            assert_eq!(
-                parse(&text),
-                Err(Problem::BadName {
-                    name: name.to_string()
-                }),
-                "{name:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_size_is_limited() {
-        let text = |n: usize| format!(r#"{{"a":"{}"}}"#, "x".repeat(n - 8));
-        assert_eq!(text(MAX_CHARS).chars().count(), MAX_CHARS);
-        assert!(parse(&text(MAX_CHARS)).unwrap().is_some());
-        assert_eq!(
-            parse(&text(MAX_CHARS + 1)),
-            Err(Problem::TooLong {
-                max: MAX_CHARS as u32
-            })
-        );
+    fn other_names_and_long_text_are_taken() {
+        let long = "x".repeat(5000);
+        let value = json!({ "a b": long, "ſtream": true });
+        assert_eq!(parse(&value.to_string()), Ok(Some(fields(value))));
     }
 
     #[test]
@@ -485,7 +393,6 @@ mod tests {
         let low = (LowThinking, json!({"reasoning_effort": "low"}));
         let none = (NoThinking, json!({"reasoning_effort": "none"}));
         let thinking = (NoThinking, json!({"thinking": {"type": "disabled"}}));
-        let limit = |name: &str| (AnswerLimit, json!({ name: 4096 }));
         assert_eq!(
             shown("gemini", gemini, "gemini-3.1-flash-lite"),
             std::slice::from_ref(&low)
@@ -501,18 +408,14 @@ mod tests {
         ] {
             assert_eq!(
                 shown(id, url, "m"),
-                [thinking.clone(), limit("max_tokens")],
+                std::slice::from_ref(&thinking),
                 "{id} {url}"
             );
         }
         let router = |effort: &str| json!({"reasoning": {"effort": effort, "exclude": true}});
         assert_eq!(
             shown("custom", "https://openrouter.ai/api/v1", "m"),
-            [
-                (NoThinking, router("none")),
-                (LowThinking, router("low")),
-                limit("max_tokens")
-            ]
+            [(NoThinking, router("none")), (LowThinking, router("low"))]
         );
         for (id, url) in [
             ("groq", "https://api.groq.com/openai/v1"),
@@ -521,7 +424,7 @@ mod tests {
         ] {
             assert_eq!(
                 shown(id, url, "m"),
-                [none.clone(), low.clone(), limit("max_completion_tokens")],
+                [none.clone(), low.clone()],
                 "{id} {url}"
             );
         }
@@ -532,8 +435,7 @@ mod tests {
                 (
                     NoThinkingVllm,
                     json!({"chat_template_kwargs": {"enable_thinking": false}})
-                ),
-                limit("max_tokens")
+                )
             ]
         );
         assert!(shown("apple_intelligence", "apple-intelligence://local", "m").is_empty());

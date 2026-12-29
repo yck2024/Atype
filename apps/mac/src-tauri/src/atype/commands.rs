@@ -872,10 +872,7 @@ mod tests {
         let backup = fields_view(&settings, &cfg, Role::Fallback, "custom");
         assert_eq!(backup.problem, None);
         assert!(backup.sent);
-        assert_eq!(
-            ids(&backup),
-            [ExampleId::NoThinking, ExampleId::AnswerLimit]
-        );
+        assert_eq!(ids(&backup), [ExampleId::NoThinking]);
     }
 
     #[test]

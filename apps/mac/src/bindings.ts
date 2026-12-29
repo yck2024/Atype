@@ -1498,7 +1498,7 @@ export type EngineType =
  */
 export type ErrorKind = "connect" | "timeout" | "http" | "unusable" | "not_set_up" | "cancelled"
 export type Example = { id: ExampleId; json: string }
-export type ExampleId = "no_thinking" | "low_thinking" | "no_thinking_vllm" | "answer_limit"
+export type ExampleId = "no_thinking" | "low_thinking" | "no_thinking_vllm"
 /**
  * The text typed for each provider, usable or not, by provider id. `Debug`
  * never shows the content.
@@ -1659,11 +1659,7 @@ export type PostProcessProvider = { id: string; label: string; base_url: string;
 /**
  * Why a text is not used.
  */
-export type Problem = { kind: "too_long"; max: number } | { kind: "syntax"; line: number; column: number } | { kind: "not_object" } | 
-/**
- * A name with anything but ASCII letters, digits, `_`, `.` and `-`.
- */
-{ kind: "bad_name"; name: string } | 
+export type Problem = { kind: "syntax"; line: number; column: number } | { kind: "not_object" } | 
 /**
  * A name Atype sets itself.
  */
