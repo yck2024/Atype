@@ -2,7 +2,7 @@
 
 - 日期：2026-12-29
 - 狀態：已採用
-- 決定者：使用者本人。要求「不同供應商、不同模型的請求欄位不一樣，讓使用者自己加」，並同意做成後處理裡模型下方的一個收合「進階」欄位。合併方式與範例是實作時選的。審查後使用者決定收窄：不加新的重試鏈、歷史欄位、上一版備份、錯誤分類、金鑰偵測、回答截斷防護、名稱字元與字數限制、限制回答長度的範例。
+- 決定者：使用者本人。要求「不同供應商、不同模型的請求欄位不一樣，讓使用者自己加」，並同意做成後處理裡模型下方的一個收合「進階」欄位。合併方式與範例是實作時選的。審查後使用者決定收窄：不加新的重試鏈、歷史欄位、上一版備份、錯誤分類、金鑰偵測、回答截斷防護、名稱字元與字數限制、限制回答長度的範例、和 Atype 自己送的相同的「不思考」範例。
 
 ## 背景
 
@@ -33,17 +33,18 @@
 
 ### 範例
 
-點一下就加進欄位。依實際網址選（Gemini 另看模型，和 Atype 自己的判斷相同），2026-12-29 對照官方文件：
+點一下就加進欄位。依實際網址選，2026-12-29 對照官方文件：
 
-| 網址              | 不思考                                                                                   | 少思考                                      | 依據                                                                                                                                                                                   |
-| ----------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Gemini            | `reasoning_effort: "none"`（只有 2.5 模型）                                              | `reasoning_effort: "low"`                   | [OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai)                                                                                                                   |
-| Anthropic         | `thinking: {type: "disabled"}`（新模型會拒絕）                                           | 不提供                                      | [OpenAI SDK 相容](https://platform.claude.com/docs/en/api/openai-sdk)、[各模型接受的 thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration) |
-| DeepSeek          | `thinking: {type: "disabled"}`                                                           | 不提供                                      | [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode)                                                                                                                    |
-| OpenRouter        | `reasoning: {effort: "none", exclude: true}`                                             | `reasoning: {effort: "low", exclude: true}` | [Reasoning Tokens](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)                                                                                                  |
-| Groq              | `reasoning_effort: "none"`                                                               | `reasoning_effort: "low"`                   | [API Reference](https://console.groq.com/docs/api-reference)                                                                                                                           |
-| CLI Proxy、OpenAI | `reasoning_effort: "none"`                                                               | `reasoning_effort: "low"`                   | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)                                                                 |
-| 其他自訂網址      | `reasoning_effort: "none"`；vLLM／Qwen：`chat_template_kwargs: {enable_thinking: false}` | 不提供                                      | [Ollama](https://docs.ollama.com/api/openai-compatibility)、[vLLM](https://docs.vllm.ai/en/latest/features/reasoning_outputs.html)                                                     |
+| 網址                | 範例                                                                   | 依據                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Gemini              | 少思考：`reasoning_effort: "low"`                                      | [OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai)                                                   |
+| OpenRouter          | 少思考：`reasoning: {effort: "low", exclude: true}`                    | [Reasoning Tokens](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)                                  |
+| Groq                | 少思考：`reasoning_effort: "low"`（只有部分模型接受，例如 gpt-oss）    | [API Reference](https://console.groq.com/docs/api-reference)                                                           |
+| CLI Proxy、OpenAI   | 少思考：`reasoning_effort: "low"`                                      | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) |
+| Anthropic、DeepSeek | 沒有                                                                   |                                                                                                                        |
+| 其他自訂網址        | 不思考（vLLM、Qwen）：`chat_template_kwargs: {enable_thinking: false}` | [vLLM](https://docs.vllm.ai/en/latest/features/reasoning_outputs.html)                                                 |
+
+和 Atype 自己送的相同的「不思考」（[ADR 0005](0005-no-thinking.md)）不做範例：成功時沒有任何差別，寫進欄位卻讓 Atype 不再送自己的那份，被拒時也就沒有重試。沒有範例的網址只有欄位裡的提示文字。
 
 模型不支援的值會照上面的規則當一般錯誤處理。
 

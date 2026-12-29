@@ -169,7 +169,7 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
           key={`main:${state.selectedProviderId}`}
           role="main"
           providerId={state.selectedProviderId}
-          watch={`${state.model}|${state.baseUrl}`}
+          watch={state.baseUrl}
         />
       )}
     </>

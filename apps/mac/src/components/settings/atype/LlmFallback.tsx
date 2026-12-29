@@ -312,7 +312,7 @@ export const LlmFallbackRows: React.FC = () => {
           key={`fallback:${fallback.provider_id}`}
           role="fallback"
           providerId={fallback.provider_id}
-          watch={`${fallback.model}|${own?.baseUrl}|${definition?.base_url}`}
+          watch={`${own?.baseUrl}|${definition?.base_url}`}
         />
       )}
 

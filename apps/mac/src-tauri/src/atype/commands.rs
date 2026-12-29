@@ -441,22 +441,16 @@ fn fields_view(
     provider_id: &str,
 ) -> RequestFieldsView {
     let mut settings = settings.clone();
-    let (fields, model) = match role {
-        Role::Main => (
-            &cfg.llm_request_fields,
-            settings.post_process_models.get(provider_id).cloned(),
-        ),
+    let fields = match role {
+        Role::Main => &cfg.llm_request_fields,
         Role::Fallback => {
             super::fallback::use_own_endpoint(&mut settings, cfg, provider_id);
-            (
-                &cfg.llm_fallback_request_fields,
-                cfg.llm_fallback.as_ref().map(|f| f.model.clone()),
-            )
+            &cfg.llm_fallback_request_fields
         }
     };
     let examples = settings
         .post_process_provider(provider_id)
-        .map(|p| request_fields::examples(p, &model.unwrap_or_default()))
+        .map(request_fields::examples)
         .unwrap_or_default();
     let text = fields.get(provider_id);
     RequestFieldsView {
@@ -859,8 +853,10 @@ mod tests {
         cfg.llm_request_fields.save("custom", r#"{"a": "#);
         cfg.llm_fallback_request_fields
             .save("custom", r#"{"b": 2}"#);
-        cfg.llm_fallback_base_urls
-            .insert("custom".to_string(), "https://api.deepseek.com".to_string());
+        cfg.llm_fallback_base_urls.insert(
+            "custom".to_string(),
+            "https://openrouter.ai/api/v1".to_string(),
+        );
 
         let main = fields_view(&settings, &cfg, Role::Main, "custom");
         assert_eq!(main.text, r#"{"a": "#);
@@ -872,7 +868,7 @@ mod tests {
         let backup = fields_view(&settings, &cfg, Role::Fallback, "custom");
         assert_eq!(backup.problem, None);
         assert!(backup.sent);
-        assert_eq!(ids(&backup), [ExampleId::NoThinking]);
+        assert_eq!(ids(&backup), [ExampleId::LowThinking]);
     }
 
     #[test]

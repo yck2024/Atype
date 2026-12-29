@@ -660,7 +660,6 @@
         "placeholder": "留空：不多送任何參數",
         "examples": "範例：",
         "example": {
-          "no_thinking": "不思考",
           "low_thinking": "少思考",
           "no_thinking_vllm": "不思考（vLLM、Qwen）"
         },

@@ -660,7 +660,6 @@
         "placeholder": "Empty: nothing extra is sent",
         "examples": "Examples:",
         "example": {
-          "no_thinking": "No thinking",
           "low_thinking": "Low thinking",
           "no_thinking_vllm": "No thinking (vLLM, Qwen)"
         },

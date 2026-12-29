@@ -120,7 +120,6 @@ impl<'de> Deserialize<'de> for FieldsByProvider {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ExampleId {
-    NoThinking,
     LowThinking,
     NoThinkingVllm,
 }
@@ -131,8 +130,8 @@ pub struct Example {
     pub json: String,
 }
 
-/// The ready examples for `provider` at its address, with `model` chosen.
-pub fn examples(provider: &PostProcessProvider, model: &str) -> Vec<Example> {
+/// The ready examples for `provider` at its address.
+pub fn examples(provider: &PostProcessProvider) -> Vec<Example> {
     use serde_json::json;
     use ExampleId::*;
 
@@ -141,32 +140,25 @@ pub fn examples(provider: &PostProcessProvider, model: &str) -> Vec<Example> {
     }
     let url = provider.base_url.to_lowercase();
     let at = |id: &str, host: &str| provider.id == id || url.contains(host);
-    let none = || json!({ "reasoning_effort": "none" });
-    let low = || json!({ "reasoning_effort": "low" });
 
     let list = if at("anthropic", "api.anthropic.com") || url.contains("api.deepseek.com") {
-        vec![(NoThinking, json!({ "thinking": { "type": "disabled" } }))]
+        Vec::new()
     } else if at("openrouter", "openrouter.ai") {
-        let effort = |effort: &str| json!({ "reasoning": { "effort": effort, "exclude": true } });
-        vec![(NoThinking, effort("none")), (LowThinking, effort("low"))]
-    } else if at("gemini", "generativelanguage.googleapis.com") {
-        // Only 2.5 models can turn thinking off (ADR 0005).
-        let off = model.to_lowercase().contains("gemini-2.5");
-        off.then(|| (NoThinking, none()))
-            .into_iter()
-            .chain([(LowThinking, low())])
-            .collect()
-    } else if at("groq", "api.groq.com") || at("cliproxy", "api.openai.com") {
-        vec![(NoThinking, none()), (LowThinking, low())]
+        vec![(
+            LowThinking,
+            json!({ "reasoning": { "effort": "low", "exclude": true } }),
+        )]
+    } else if at("gemini", "generativelanguage.googleapis.com")
+        || at("groq", "api.groq.com")
+        || at("cliproxy", "api.openai.com")
+    {
+        vec![(LowThinking, json!({ "reasoning_effort": "low" }))]
     } else {
         // Ollama, vLLM and other OpenAI-compatible servers.
-        vec![
-            (NoThinking, none()),
-            (
-                NoThinkingVllm,
-                json!({ "chat_template_kwargs": { "enable_thinking": false } }),
-            ),
-        ]
+        vec![(
+            NoThinkingVllm,
+            json!({ "chat_template_kwargs": { "enable_thinking": false } }),
+        )]
     };
     list.into_iter()
         .map(|(id, value)| Example {
@@ -374,9 +366,9 @@ mod tests {
         }
     }
 
-    /// Id, address and model of a provider, and its examples.
-    fn shown(id: &str, base_url: &str, model: &str) -> Vec<(ExampleId, Value)> {
-        examples(&provider(id, base_url), model)
+    /// Id and address of a provider, and its examples.
+    fn shown(id: &str, base_url: &str) -> Vec<(ExampleId, Value)> {
+        examples(&provider(id, base_url))
             .into_iter()
             .map(|e| {
                 // Every example is text the field accepts.
@@ -389,56 +381,40 @@ mod tests {
     #[test]
     fn examples_fit_the_protocol_of_the_address() {
         use ExampleId::*;
-        let gemini = "https://generativelanguage.googleapis.com/v1beta/openai";
         let low = (LowThinking, json!({"reasoning_effort": "low"}));
-        let none = (NoThinking, json!({"reasoning_effort": "none"}));
-        let thinking = (NoThinking, json!({"thinking": {"type": "disabled"}}));
+        for (id, url) in [
+            (
+                "gemini",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            ),
+            ("groq", "https://api.groq.com/openai/v1"),
+            ("cliproxy", "http://127.0.0.1:8317/v1"),
+            ("custom", "https://api.openai.com/v1"),
+        ] {
+            assert_eq!(shown(id, url), std::slice::from_ref(&low), "{id} {url}");
+        }
         assert_eq!(
-            shown("gemini", gemini, "gemini-3.1-flash-lite"),
-            std::slice::from_ref(&low)
+            shown("custom", "https://openrouter.ai/api/v1"),
+            [(
+                LowThinking,
+                json!({"reasoning": {"effort": "low", "exclude": true}})
+            )]
         );
         assert_eq!(
-            shown("gemini", gemini, "gemini-2.5-flash"),
-            [none.clone(), low.clone()]
+            shown("custom", "http://localhost:11434/v1"),
+            [(
+                NoThinkingVllm,
+                json!({"chat_template_kwargs": {"enable_thinking": false}})
+            )]
         );
         for (id, url) in [
             ("anthropic", "https://api.anthropic.com/v1"),
             ("custom", "https://api.anthropic.com/v1"),
             ("custom", "https://api.deepseek.com"),
+            ("apple_intelligence", "apple-intelligence://local"),
         ] {
-            assert_eq!(
-                shown(id, url, "m"),
-                std::slice::from_ref(&thinking),
-                "{id} {url}"
-            );
+            assert_eq!(shown(id, url), [], "{id} {url}");
         }
-        let router = |effort: &str| json!({"reasoning": {"effort": effort, "exclude": true}});
-        assert_eq!(
-            shown("custom", "https://openrouter.ai/api/v1", "m"),
-            [(NoThinking, router("none")), (LowThinking, router("low"))]
-        );
-        for (id, url) in [
-            ("groq", "https://api.groq.com/openai/v1"),
-            ("cliproxy", "http://127.0.0.1:8317/v1"),
-            ("custom", "https://api.openai.com/v1"),
-        ] {
-            assert_eq!(
-                shown(id, url, "m"),
-                [none.clone(), low.clone()],
-                "{id} {url}"
-            );
-        }
-        assert_eq!(
-            shown("custom", "http://localhost:11434/v1", "m"),
-            [
-                none,
-                (
-                    NoThinkingVllm,
-                    json!({"chat_template_kwargs": {"enable_thinking": false}})
-                )
-            ]
-        );
-        assert!(shown("apple_intelligence", "apple-intelligence://local", "m").is_empty());
     }
 
     #[test]

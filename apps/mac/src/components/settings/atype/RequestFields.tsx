@@ -23,7 +23,7 @@ const problemText = (t: TFunction, problem: Problem): string =>
 interface RequestFieldsProps {
   role: Role;
   providerId: string;
-  /** Changes when the examples may: the model and the address. */
+  /** Changes when the examples may: the address. */
   watch: string;
 }
 
