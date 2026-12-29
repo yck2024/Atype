@@ -167,7 +167,7 @@ export const RequestFields: React.FC<RequestFieldsProps> = ({
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
-            className="w-full font-mono !font-normal"
+            className={`w-full font-mono !font-normal ${problem ? "!border-error" : ""}`}
           />
           <div aria-live="polite" className="space-y-1 text-xs">
             {problem && (

@@ -656,7 +656,7 @@
           "main": "Extra request parameters (JSON), main model",
           "fallback": "Extra request parameters (JSON), fallback model"
         },
-        "differ": "Names differ by provider; some ignore names they do not know.",
+        "differ": "Atype already asks for as little thinking as it can; a thinking field here replaces that. Saved per provider. Names differ by provider; some ignore names they do not know.",
         "placeholder": "Empty: nothing extra is sent",
         "examples": "Examples:",
         "example": {
@@ -684,7 +684,7 @@
         },
         "lastUsed": "Not sent. The last usable version is still used:",
         "nothingSent": "Not sent. Nothing extra is sent.",
-        "keyWarning": "This looks like a key. Put keys in the API key field, not here."
+        "keyWarning": "This looks like a key. What is written here is sent as a request parameter; put keys in the API key field."
       }
     },
     "history": {
@@ -806,7 +806,7 @@
         "earlierProblem": "an earlier try had a problem",
         "cutOff": "answer cut off at the length limit",
         "withoutFields": "your extra parameters were refused",
-        "fieldsRefused": "Your extra parameters were refused ({{status}}) and left out",
+        "fieldsRefused": "Your extra parameters were refused ({{status}}) and left out. Change them in Post Process",
         "refusedWhy": {
           "401": "key not accepted",
           "403": "not allowed",

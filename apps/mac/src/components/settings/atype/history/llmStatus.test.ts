@@ -141,6 +141,9 @@ assert.equal(fieldsRefused(llmStatus(entry([refused]))), true);
 assert.equal(fieldsRefused(llmStatus(entry([main]))), false);
 assert.equal(fieldsRefused(llmStatus(entry([failedMain]))), false);
 assert.equal(fieldsRefused(null), false);
+// The fallback answered, and the main model's parameters were refused.
+const mainRefused = attempt({ error: "timeout", fields_refused: 400 });
+assert.equal(fieldsRefused(llmStatus(entry([mainRefused, fallback]))), true);
 assert.equal(
   hadEarlierProblem(
     entry([refused, attempt({ call_id: 2 })], { llm_call_id: 2 }),
