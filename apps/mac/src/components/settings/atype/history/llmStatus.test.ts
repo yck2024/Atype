@@ -4,7 +4,6 @@ import {
   applyHistoryEvent,
   entryCalls,
   entryTexts,
-  fieldsRefused,
   hadEarlierProblem,
   isProblem,
   llmStatus,
@@ -22,8 +21,6 @@ const attempt = (over: Partial<LlmAttempt>): LlmAttempt => ({
   limit_ms: 4000,
   error: null,
   http_status: null,
-  reason: null,
-  fields_refused: null,
   chars: 10,
   path: "command",
   ...over,
@@ -132,23 +129,5 @@ assert.deepEqual(ids(applyHistoryEvent(listed, annotated(bad), false)), [4, 2]);
 assert.equal(applyHistoryEvent(listed, annotated(null), true), listed);
 const changed = entry([main], { id: 2 });
 assert.equal(applyHistoryEvent(listed, annotated(changed), false)[1], changed);
-
-// An answer without the user's own parameters is something to look at.
-const refused = attempt({ fields_refused: 400 });
-assert.equal(kind([refused]), "answered");
-assert.equal(isProblem(entry([refused])), true);
-assert.equal(fieldsRefused(llmStatus(entry([refused]))), true);
-assert.equal(fieldsRefused(llmStatus(entry([main]))), false);
-assert.equal(fieldsRefused(llmStatus(entry([failedMain]))), false);
-assert.equal(fieldsRefused(null), false);
-// The fallback answered, and the main model's parameters were refused.
-const mainRefused = attempt({ error: "timeout", fields_refused: 400 });
-assert.equal(fieldsRefused(llmStatus(entry([mainRefused, fallback]))), true);
-assert.equal(
-  hadEarlierProblem(
-    entry([refused, attempt({ call_id: 2 })], { llm_call_id: 2 }),
-  ),
-  true,
-);
 
 console.log("llmStatus: all assertions passed");

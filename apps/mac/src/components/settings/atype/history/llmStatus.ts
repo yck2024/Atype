@@ -68,18 +68,7 @@ export const llmStatus = (entry: HistoryEntry): LlmStatus | null => {
 };
 
 const failedOrFellBack = (attempts: LlmAttempt[]): boolean =>
-  attempts.some(
-    (a) =>
-      a.role === "fallback" || a.error !== null || a.fields_refused !== null,
-  );
-
-/** The user's own request parameters were refused on the way to this text. */
-export const fieldsRefused = (status: LlmStatus | null): boolean =>
-  !!status &&
-  "attempt" in status &&
-  [status.attempt, status.kind === "fallback" ? status.main : null].some(
-    (a) => !!a && a.fields_refused !== null,
-  );
+  attempts.some((a) => a.role === "fallback" || a.error !== null);
 
 /** Same rule as the "Problems only" filter in `atype/attempts.rs`. */
 export const isProblem = (entry: HistoryEntry): boolean =>

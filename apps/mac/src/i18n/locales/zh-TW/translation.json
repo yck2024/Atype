@@ -666,25 +666,13 @@
           "answer_limit": "限制回答長度"
         },
         "problem": {
-          "syntax": "第 {{line}} 行第 {{column}} 個字：{{what}}。",
+          "syntax": "第 {{line}} 行第 {{column}} 個字：不是正確的 JSON。",
           "too_long": "太長了，上限 {{max}} 個字。",
           "not_object": "要用大括號包起來，例如 {\"temperature\": 0}。",
           "bad_name": "名稱「{{name}}」只能用英文字母、數字和 _ . -",
           "protected": "「{{name}}」由 Atype 設定，請拿掉。"
         },
-        "hint": {
-          "unfinished": "還沒寫完，少了右括號或引號",
-          "trailing_comma": "最後一項後面多了逗號",
-          "name_quotes": "名稱要用雙引號",
-          "colon": "名稱後面少了冒號",
-          "comma": "少了逗號或右括號",
-          "value": "這個值寫錯了（文字要加引號，true、false 用小寫）",
-          "punctuation": "用了彎引號或全形標點，請改成半形 \" : ,",
-          "other": "這裡不是正確的 JSON"
-        },
-        "lastUsed": "這段不會送出，仍用上一次可用的版本：",
-        "nothingSent": "這段不會送出，目前不多送任何參數。",
-        "keyWarning": "這看起來像金鑰。寫在這裡會當成請求參數送出，金鑰請填在 API 金鑰欄。"
+        "nothingSent": "這段不會送出，目前不多送任何參數。"
       }
     },
     "history": {
@@ -745,8 +733,7 @@
           "http": "伺服器錯誤 {{status}}",
           "unusable": "回應是空的或讀不懂",
           "not_set_up": "還沒設定好，沒有送出",
-          "cancelled": "已取消",
-          "refused": "請求被拒絕（{{status}}）"
+          "cancelled": "已取消"
         },
         "mainReason": {
           "connect": "主要模型連不上",
@@ -755,9 +742,7 @@
           "unusable": "主要模型沒給可用的回應",
           "not_set_up": "主要模型還沒設定好",
           "cancelled": "主要模型那次已取消",
-          "askedFirst": "先問備援，主要模型剛剛沒回應",
-          "refused": "主要模型拒絕了請求（{{status}}）",
-          "cutOff": "主要模型的回應被截斷"
+          "askedFirst": "先問備援，主要模型剛剛沒回應"
         },
         "status": {
           "answered": "{{model}}，{{seconds}} 秒回應",
@@ -803,16 +788,7 @@
           "historyOff": "歷史紀錄已關閉：只留這些數字，不留文字。"
         },
         "misheardFromRaw": "詞典比對的是原話：請在這裡選取聽錯的字，再按一次書本圖示。",
-        "earlierProblem": "之前那次有問題",
-        "cutOff": "回應超過長度上限，被截斷",
-        "withoutFields": "你的額外參數被拒絕",
-        "fieldsRefused": "你的額外參數被拒絕（{{status}}），已拿掉。到「後處理」修改",
-        "refusedWhy": {
-          "401": "金鑰不被接受",
-          "403": "沒有權限",
-          "404": "找不到模型或網址",
-          "429": "請求太多"
-        }
+        "earlierProblem": "之前那次有問題"
       }
     },
     "debug": {

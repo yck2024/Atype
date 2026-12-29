@@ -66,11 +66,6 @@ pub(crate) static MIGRATIONS: &[M] = &[
             WHERE entry_id = OLD.id;
         END;",
     ),
-    // Atype: why an endpoint refused (atype::request_fields).
-    M::up(
-        "ALTER TABLE llm_attempts ADD COLUMN reason TEXT;
-        ALTER TABLE llm_attempts ADD COLUMN fields_refused INTEGER;",
-    ),
 ];
 
 const ENTRY_COLUMNS: &str = "id, file_name, timestamp, saved, title, transcription_text, \
@@ -880,41 +875,6 @@ mod tests {
         assert!(entry.llm_attempts.is_empty());
         // Running it again changes nothing.
         prepare_database(&mut conn).unwrap();
-    }
-
-    /// Atype 0.4.2 left the database at version 5.
-    #[test]
-    fn a_0_4_2_database_keeps_its_attempts_and_takes_refusals() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA_0_3_9).unwrap();
-        Migrations::new(MIGRATIONS[..5].to_vec())
-            .to_latest(&mut conn)
-            .unwrap();
-        conn.execute(
-            "INSERT INTO llm_attempts (entry_id, call_id, timestamp, provider_id, model, role,
-                position, duration_ms, limit_ms, outcome, chars, path, budget_ms,
-                main_provider_id, main_model)
-             VALUES (NULL, 1, 100, 'custom', 'old', 'main', 1, 5, 10, 'answered', 3,
-                'command', 10, 'custom', 'old')",
-            [],
-        )
-        .unwrap();
-
-        prepare_database(&mut conn).unwrap();
-
-        insert_entry(&conn, 100, "words", Some("Words."));
-        let id = conn.last_insert_rowid();
-        let mut refused = call("text", None, Role::Main);
-        refused.attempts[0].fields_refused = Some(400);
-        refused.attempts[0].reason = Some("invalid_request_error · \"foo\"".to_string());
-        attempts::insert(&mut conn, Some(id), &refused).unwrap();
-
-        assert_eq!(attempt_rows(&conn), [None, Some(id)]);
-        let stored = attempts::for_entry(&conn, id).unwrap();
-        assert_eq!(stored, refused.attempts);
-        // An answer without the user's parameters is something to look at.
-        let problems = HistoryManager::history_page(&conn, None, None, true).unwrap();
-        assert_eq!(problems.entries.len(), 1);
     }
 
     #[test]

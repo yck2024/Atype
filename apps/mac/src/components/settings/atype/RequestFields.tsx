@@ -18,13 +18,7 @@ const KEY = "settings.postProcessing.requestFields";
 const SAVE_AFTER_MS = 300;
 
 const problemText = (t: TFunction, problem: Problem): string =>
-  problem.kind === "syntax"
-    ? t(`${KEY}.problem.syntax`, {
-        line: problem.line,
-        column: problem.column,
-        what: t(`${KEY}.hint.${problem.hint}`),
-      })
-    : t(`${KEY}.problem.${problem.kind}`, { ...problem });
+  t(`${KEY}.problem.${problem.kind}`, { ...problem });
 
 interface RequestFieldsProps {
   role: Role;
@@ -122,7 +116,7 @@ export const RequestFields: React.FC<RequestFieldsProps> = ({
     flush();
   };
 
-  const { problem, used } = view;
+  const { problem, sent } = view;
   const id = `request-fields-${role}`;
   const Chevron = open ? ChevronDown : ChevronRight;
 
@@ -142,7 +136,7 @@ export const RequestFields: React.FC<RequestFieldsProps> = ({
             {t(`${KEY}.hasProblem`)}
           </span>
         )}
-        {!open && !problem && used && (
+        {!open && sent && (
           <span className="text-xs font-normal text-mid-gray">
             {t(`${KEY}.isSet`)}
           </span>
@@ -175,18 +169,8 @@ export const RequestFields: React.FC<RequestFieldsProps> = ({
                 <p className="text-error break-words">
                   {problemText(t, problem)}
                 </p>
-                <p className="text-mid-gray">
-                  {t(used ? `${KEY}.lastUsed` : `${KEY}.nothingSent`)}
-                </p>
-                {used && (
-                  <pre className="whitespace-pre-wrap break-all font-mono text-mid-gray">
-                    {used}
-                  </pre>
-                )}
+                <p className="text-mid-gray">{t(`${KEY}.nothingSent`)}</p>
               </>
-            )}
-            {view.key_warning && (
-              <p className="text-warning">{t(`${KEY}.keyWarning`)}</p>
             )}
           </div>
           {view.examples.length > 0 && (

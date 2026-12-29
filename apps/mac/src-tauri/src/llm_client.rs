@@ -197,7 +197,8 @@ pub struct ChatOptions<'a> {
     /// Give up on connecting (DNS, TCP and TLS) after this long. `None` = no
     /// limit of its own.
     pub connect_timeout: Option<Duration>,
-    /// Atype: the user's own request parameters, and a note of what came back.
+    /// Atype: the user's own request parameters, and whether the answer was
+    /// cut off.
     pub exchange: Option<&'a Exchange>,
 }
 
@@ -333,12 +334,10 @@ fn report_reqwest_error(context: &str, error: &reqwest::Error) -> String {
 /// The machine-readable part of an API error body (`error.type`, `.code`,
 /// `.status`), for logs. The free-text message is left out because servers may
 /// quote the request (dictated text) or the API key in it.
-pub(crate) fn error_codes(body: &str) -> Vec<String> {
+fn api_error_codes(body: &str) -> String {
     let parsed: Value = serde_json::from_str(body).unwrap_or_default();
-    // Atype: Gemini answers with an array.
-    let parsed = parsed.as_array().and_then(|a| a.first()).unwrap_or(&parsed);
-    let error = parsed.get("error").unwrap_or(parsed);
-    ["type", "code", "status"]
+    let error = parsed.get("error").unwrap_or(&parsed);
+    let codes: Vec<String> = ["type", "code", "status"]
         .iter()
         .filter_map(|field| match error.get(field)? {
             Value::Number(n) => Some(n.to_string()),
@@ -350,11 +349,7 @@ pub(crate) fn error_codes(body: &str) -> Vec<String> {
             }
             _ => None,
         })
-        .collect()
-}
-
-fn api_error_codes(body: &str) -> String {
-    let codes = error_codes(body);
+        .collect();
     if codes.is_empty() {
         "no error code".to_string()
     } else {
@@ -469,12 +464,20 @@ pub async fn send_chat_completion_with_schema(
         },
     });
 
+    // Atype: the user's own request parameters.
+    let exchange = options.exchange.filter(|e| e.fields().is_some());
+    let own = exchange.and_then(Exchange::fields);
+    if let Some(exchange) = exchange {
+        exchange.set_cut_off(false);
+    }
+
     let key = endpoint_key(provider, model);
-    let reasoning = if is_known_rejected(&key) {
-        ReasoningParams::default()
-    } else {
-        reasoning_disable_params(provider, model)
-    };
+    let reasoning =
+        if is_known_rejected(&key) || own.is_some_and(request_fields::takes_over_thinking) {
+            ReasoningParams::default()
+        } else {
+            reasoning_disable_params(provider, model)
+        };
 
     let mut request_body = ChatCompletionRequest {
         model: model.to_string(),
@@ -484,36 +487,23 @@ pub async fn send_chat_completion_with_schema(
         reasoning,
     };
 
-    // Atype: the user's own request parameters take another way, with its own
-    // retries. Without them the request is serialized as before.
-    let exchange = options.exchange.filter(|e| e.fields().is_some());
-    let mut sent_fields = false;
-    let mut response = match exchange {
-        Some(exchange) => {
-            let thinking = std::mem::take(&mut request_body.reasoning);
-            let sent = request_fields::send(
-                &client,
-                &url,
-                serde_json::to_value(&request_body).unwrap_or_default(),
-                serde_json::to_value(&thinking).unwrap_or_default(),
-                exchange,
-                &key,
-            )
-            .await
-            .map_err(|e| ChatError::request("HTTP request failed", &e))?;
-            if sent.thinking_refused && sent.response.status().is_success() {
-                remember_rejection(key.clone());
+    // Atype: the user's names go on top of Atype's; without any, the request
+    // is serialized as before.
+    let post = |request: &ChatCompletionRequest| match own {
+        None => client.post(&url).json(request),
+        Some(own) => {
+            let mut body = serde_json::to_value(request).unwrap_or_default();
+            if let Some(body) = body.as_object_mut() {
+                body.extend(own.clone());
             }
-            sent_fields = sent.with_fields;
-            sent.response
+            client.post(&url).json(&body)
         }
-        None => client
-            .post(&url)
-            .json(&request_body)
-            .send()
-            .await
-            .map_err(|e| ChatError::request("HTTP request failed", &e))?,
     };
+
+    let mut response = post(&request_body)
+        .send()
+        .await
+        .map_err(|e| ChatError::request("HTTP request failed", &e))?;
     let mut status = response.status();
     debug!(
         "Chat completion response received with status {} over {:?} from {}",
@@ -538,9 +528,7 @@ pub async fn send_chat_completion_with_schema(
         );
 
         request_body.reasoning = ReasoningParams::default();
-        response = client
-            .post(&url)
-            .json(&request_body)
+        response = post(&request_body)
             .send()
             .await
             .map_err(|e| ChatError::request("HTTP retry failed", &e))?;
@@ -566,9 +554,6 @@ pub async fn send_chat_completion_with_schema(
             .text()
             .await
             .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e));
-        if let Some(exchange) = options.exchange {
-            exchange.failed(&error_text);
-        }
         return Err(ChatError {
             why: (ErrorKind::Http, Some(status.as_u16())),
             message: format!(
@@ -588,8 +573,8 @@ pub async fn send_chat_completion_with_schema(
     let cut_off = completion.choices.first().is_some_and(|choice| {
         choice.finish_reason.as_ref().and_then(Value::as_str) == Some("length")
     });
-    if let Some(exchange) = exchange.filter(|_| sent_fields && cut_off) {
-        exchange.cut_off();
+    if let Some(exchange) = exchange.filter(|_| cut_off) {
+        exchange.set_cut_off(true);
         return Err(ChatError {
             why: (ErrorKind::Unusable, None),
             message: "The answer was cut off at the length limit".to_string(),

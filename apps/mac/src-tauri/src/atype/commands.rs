@@ -427,11 +427,10 @@ pub fn set_llm_fallback_base_url(
 pub struct RequestFieldsView {
     /// As typed.
     pub text: String,
-    /// What is sent: the last usable text.
-    pub used: Option<String>,
+    /// Whether `text` adds anything to the request.
+    pub sent: bool,
     /// Why `text` is not used.
     pub problem: Option<Problem>,
-    pub key_warning: bool,
     pub examples: Vec<Example>,
 }
 
@@ -442,15 +441,15 @@ fn fields_view(
     provider_id: &str,
 ) -> RequestFieldsView {
     let mut settings = settings.clone();
-    let (saved, model) = match role {
+    let (fields, model) = match role {
         Role::Main => (
-            cfg.llm_request_fields.get(provider_id),
+            &cfg.llm_request_fields,
             settings.post_process_models.get(provider_id).cloned(),
         ),
         Role::Fallback => {
             super::fallback::use_own_endpoint(&mut settings, cfg, provider_id);
             (
-                cfg.llm_fallback_request_fields.get(provider_id),
+                &cfg.llm_fallback_request_fields,
                 cfg.llm_fallback.as_ref().map(|f| f.model.clone()),
             )
         }
@@ -459,11 +458,11 @@ fn fields_view(
         .post_process_provider(provider_id)
         .map(|p| request_fields::examples(p, &model.unwrap_or_default()))
         .unwrap_or_default();
+    let text = fields.get(provider_id);
     RequestFieldsView {
-        problem: request_fields::parse(&saved.text).err(),
-        key_warning: request_fields::looks_like_key(&saved.text),
-        text: saved.text,
-        used: saved.used,
+        sent: fields.used(provider_id).is_some(),
+        problem: request_fields::parse(&text).err(),
+        text,
         examples,
     }
 }
@@ -857,24 +856,22 @@ mod tests {
     fn each_role_sees_its_own_fields_and_the_examples_for_its_address() {
         let settings = AppSettings::default();
         let mut cfg = AtypeConfig::default();
-        cfg.llm_request_fields.save("custom", r#"{"a": 1}"#);
         cfg.llm_request_fields.save("custom", r#"{"a": "#);
         cfg.llm_fallback_request_fields
-            .save("custom", r#"{"api_key": "x"}"#);
+            .save("custom", r#"{"b": 2}"#);
         cfg.llm_fallback_base_urls
             .insert("custom".to_string(), "https://api.deepseek.com".to_string());
 
         let main = fields_view(&settings, &cfg, Role::Main, "custom");
         assert_eq!(main.text, r#"{"a": "#);
-        assert_eq!(main.used.as_deref(), Some(r#"{"a": 1}"#));
+        assert!(!main.sent);
         assert!(matches!(main.problem, Some(Problem::Syntax { .. })));
-        assert!(!main.key_warning);
         let ids = |view: &RequestFieldsView| view.examples.iter().map(|e| e.id).collect::<Vec<_>>();
         assert!(ids(&main).contains(&ExampleId::NoThinkingVllm));
 
         let backup = fields_view(&settings, &cfg, Role::Fallback, "custom");
         assert_eq!(backup.problem, None);
-        assert!(backup.key_warning);
+        assert!(backup.sent);
         assert_eq!(
             ids(&backup),
             [ExampleId::NoThinking, ExampleId::AnswerLimit]

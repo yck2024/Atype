@@ -2,7 +2,7 @@ import React from "react";
 import { ArrowLeftRight, Check, TriangleAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { statusText } from "./labels";
-import { fieldsRefused, type LlmStatus } from "./llmStatus";
+import type { LlmStatus } from "./llmStatus";
 
 // Colour, icon and words: never colour alone.
 const LOOK = {
@@ -31,14 +31,7 @@ export const LlmStatusLine: React.FC<{
   const { t } = useTranslation();
   // Without a current status only an earlier problem is worth a line.
   if (!status && !earlierProblem) return <span />;
-  // An answer without the user's parameters is not a plain success.
-  const kind = status?.kind ?? "answeredAfterFallback";
-  const { Icon, icon, text } =
-    LOOK[
-      kind === "answered" && fieldsRefused(status)
-        ? "answeredAfterFallback"
-        : kind
-    ];
+  const { Icon, icon, text } = LOOK[status?.kind ?? "answeredAfterFallback"];
   const words = [
     status && statusText(t, status, redone),
     earlierProblem && t("settings.history.ai.earlierProblem"),
