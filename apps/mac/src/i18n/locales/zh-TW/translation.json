@@ -647,6 +647,44 @@
         "cancel": "取消",
         "selectToEdit": "選擇上方的提示詞以檢視和編輯其詳細資訊",
         "createFirst": "點選上方的「建立新提示詞」來建立您的第一個後處理提示詞"
+      },
+      "requestFields": {
+        "advanced": "進階",
+        "isSet": "· 已加額外參數",
+        "hasProblem": "有錯誤",
+        "label": {
+          "main": "主要模型的額外請求參數（JSON）",
+          "fallback": "備援模型的額外請求參數（JSON）"
+        },
+        "differ": "各家的欄位名稱不同，有些會忽略不認得的名稱。",
+        "placeholder": "留空：不多送任何參數",
+        "examples": "範例：",
+        "example": {
+          "no_thinking": "不思考",
+          "low_thinking": "少思考",
+          "no_thinking_vllm": "不思考（vLLM、Qwen）",
+          "answer_limit": "限制回答長度"
+        },
+        "problem": {
+          "syntax": "第 {{line}} 行第 {{column}} 個字：{{what}}。",
+          "too_long": "太長了，上限 {{max}} 個字。",
+          "not_object": "要用大括號包起來，例如 {\"temperature\": 0}。",
+          "bad_name": "名稱「{{name}}」只能用英文字母、數字和 _ . -",
+          "protected": "「{{name}}」由 Atype 設定，請拿掉。"
+        },
+        "hint": {
+          "unfinished": "還沒寫完，少了右括號或引號",
+          "trailing_comma": "最後一項後面多了逗號",
+          "name_quotes": "名稱要用雙引號",
+          "colon": "名稱後面少了冒號",
+          "comma": "少了逗號或右括號",
+          "value": "這個值寫錯了（文字要加引號，true、false 用小寫）",
+          "punctuation": "用了彎引號或全形標點，請改成半形 \" : ,",
+          "other": "這裡不是正確的 JSON"
+        },
+        "lastUsed": "這段不會送出，仍用上一次可用的版本：",
+        "nothingSent": "這段不會送出，目前不多送任何參數。",
+        "keyWarning": "這看起來像金鑰。金鑰請填在 API 金鑰欄，不要放這裡。"
       }
     },
     "history": {
@@ -707,7 +745,8 @@
           "http": "伺服器錯誤 {{status}}",
           "unusable": "回應是空的或讀不懂",
           "not_set_up": "還沒設定好，沒有送出",
-          "cancelled": "已取消"
+          "cancelled": "已取消",
+          "refused": "請求被拒絕（{{status}}）"
         },
         "mainReason": {
           "connect": "主要模型連不上",
@@ -716,7 +755,9 @@
           "unusable": "主要模型沒給可用的回應",
           "not_set_up": "主要模型還沒設定好",
           "cancelled": "主要模型那次已取消",
-          "askedFirst": "先問備援，主要模型剛剛沒回應"
+          "askedFirst": "先問備援，主要模型剛剛沒回應",
+          "refused": "主要模型拒絕了請求（{{status}}）",
+          "cutOff": "主要模型的回應被截斷"
         },
         "status": {
           "answered": "{{model}}，{{seconds}} 秒回應",
@@ -762,7 +803,16 @@
           "historyOff": "歷史紀錄已關閉：只留這些數字，不留文字。"
         },
         "misheardFromRaw": "詞典比對的是原話：請在這裡選取聽錯的字，再按一次書本圖示。",
-        "earlierProblem": "之前那次有問題"
+        "earlierProblem": "之前那次有問題",
+        "cutOff": "回應超過長度上限，被截斷",
+        "withoutFields": "你的額外參數被拒絕",
+        "fieldsRefused": "你的額外參數被拒絕（{{status}}），已拿掉",
+        "refusedWhy": {
+          "401": "金鑰不被接受",
+          "403": "沒有權限",
+          "404": "找不到模型或網址",
+          "429": "請求太多"
+        }
       }
     },
     "debug": {

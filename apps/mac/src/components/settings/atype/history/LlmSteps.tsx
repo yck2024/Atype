@@ -3,7 +3,7 @@ import { Check, Minus, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { HistoryEntry, LlmAttempt } from "@/bindings";
 import { formatDateTime } from "@/utils/dateFormat";
-import { modelName, reason, useProviderLabel } from "./labels";
+import { CUT_OFF, modelName, reason, useProviderLabel } from "./labels";
 import { entryCalls, seconds } from "./llmStatus";
 
 const Step: React.FC<{ attempt: LlmAttempt; number: number }> = ({
@@ -23,6 +23,8 @@ const Step: React.FC<{ attempt: LlmAttempt; number: number }> = ({
         : "text-error";
   const model = modelName(attempt.provider_id, attempt.model);
   const provider = providerLabel(attempt.provider_id);
+  // The server's codes and the user's own names; never its words.
+  const detail = attempt.reason === CUT_OFF ? null : attempt.reason;
 
   return (
     <li className="flex gap-2">
@@ -47,7 +49,7 @@ const Step: React.FC<{ attempt: LlmAttempt; number: number }> = ({
             <Icon className={`h-3.5 w-3.5 shrink-0 ${colour}`} aria-hidden />
             {error === null
               ? t("settings.history.ai.answeredStep")
-              : reason(t, error, attempt.http_status)}
+              : reason(t, error, attempt.http_status, attempt.reason)}
           </span>
           {error !== "not_set_up" && (
             <span className="text-mid-gray tabular-nums">
@@ -58,6 +60,16 @@ const Step: React.FC<{ attempt: LlmAttempt; number: number }> = ({
             </span>
           )}
         </p>
+        {attempt.fields_refused !== null ? (
+          <p className="break-words text-warning">
+            {t("settings.history.ai.fieldsRefused", {
+              status: attempt.fields_refused,
+            })}
+            {detail && ` · ${detail}`}
+          </p>
+        ) : (
+          detail && <p className="break-words text-mid-gray">{detail}</p>
+        )}
       </div>
     </li>
   );

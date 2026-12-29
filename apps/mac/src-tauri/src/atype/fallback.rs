@@ -15,6 +15,7 @@
 
 use super::attempts::{ErrorKind, Recorder, Role, Why};
 use super::config::AtypeConfig;
+use super::request_fields::{Exchange, Fields};
 use crate::settings::{AppSettings, PostProcessProvider, APPLE_INTELLIGENCE_PROVIDER_ID};
 use chrono::NaiveDate;
 use log::{info, warn};
@@ -259,10 +260,17 @@ pub async fn rewrite(
     recorder: &Recorder,
 ) -> Option<String> {
     recorder.begin(settings, budget, text);
+    // Each model has its own request parameters.
+    let main_fields = settings
+        .active_post_process_provider()
+        .and_then(|p| cfg.llm_request_fields.used(&p.id));
     let Some(mut fallback) = cfg.llm_fallback.as_ref().and_then(|f| f.select(settings)) else {
         order.use_main();
-        let trial = Trial::new(recorder, Role::Main, budget, None);
-        return attempt(settings, text, &trial).await.ok().flatten();
+        let trial = Trial {
+            fields: main_fields,
+            ..Trial::new(recorder, Role::Main, budget, None)
+        };
+        return attempt(settings, text, &trial).await.0.ok().flatten();
     };
     let provider = fallback.post_process_provider_id.clone();
     use_own_endpoint(&mut fallback, cfg, &provider);
@@ -277,9 +285,13 @@ pub async fn rewrite(
     let connect = MAX_CONNECT.min(limit / 2);
     let main_trial = Trial {
         on_timeout: main_timeout(cfg.llm_timeout_stays_on_fallback),
+        fields: main_fields,
         ..Trial::new(recorder, Role::Main, limit, Some(connect))
     };
-    let fallback_trial = Trial::new(recorder, Role::Fallback, budget, None);
+    let fallback_trial = Trial {
+        fields: cfg.llm_fallback_request_fields.used(&provider),
+        ..Trial::new(recorder, Role::Fallback, budget, None)
+    };
     let answered = |which: &str, settings: &AppSettings| {
         info!(
             "Atype: the {which} model answered in {:?} ({})",
@@ -373,6 +385,8 @@ struct Trial<'a> {
     connect_timeout: Option<Duration>,
     /// What [`ask`] makes of running into `limit`.
     on_timeout: Failure,
+    /// The user's own request parameters for this model.
+    fields: Option<Fields>,
 }
 
 impl<'a> Trial<'a> {
@@ -388,26 +402,35 @@ impl<'a> Trial<'a> {
             limit,
             connect_timeout,
             on_timeout: Failure::NotDown,
+            fields: None,
         }
     }
 }
 
-/// One attempt that must finish within its limit.
+/// One attempt that must finish within its limit, and whether its answer was
+/// cut off.
 async fn attempt(
     settings: &AppSettings,
     text: &str,
     trial: &Trial<'_>,
-) -> Result<Option<String>, Elapsed> {
+) -> (Result<Option<String>, Elapsed>, bool) {
     let pending = trial.recorder.start(trial.role, settings, trial.limit);
     let mut why = None;
-    let call =
-        crate::actions::post_process_transcription(settings, text, trial.connect_timeout, &mut why);
+    let exchange = Exchange::new(trial.fields.clone());
+    let call = crate::actions::post_process_transcription(
+        settings,
+        text,
+        trial.connect_timeout,
+        &exchange,
+        &mut why,
+    );
     let limit = trial.limit;
     let result = tokio::time::timeout(limit, call)
         .await
         .inspect_err(|_| warn!("Atype: LLM post-processing exceeded {limit:?}"));
-    pending.finish(failure_of(&result, why));
-    result
+    let note = exchange.note();
+    pending.noted(&note).finish(failure_of(&result, why));
+    (result, note.cut_off)
 }
 
 /// What to record about an attempt; `None` when it answered.
@@ -442,10 +465,15 @@ async fn ask(settings: &AppSettings, text: &str, trial: &Trial<'_>) -> Result<St
         return Err(Failure::NotDown);
     }
     match attempt(settings, text, trial).await {
-        Ok(answer) => answer
+        (Ok(answer), cut_off) => answer
             .filter(|answer| !answer.trim().is_empty())
-            .ok_or(Failure::Down),
-        Err(_) => Err(trial.on_timeout),
+            // A cut-off answer says nothing about the model being down.
+            .ok_or(if cut_off {
+                Failure::NotDown
+            } else {
+                Failure::Down
+            }),
+        (Err(_), _) => Err(trial.on_timeout),
     }
 }
 
@@ -542,6 +570,11 @@ mod tests {
         Slow(Duration, &'static str),
         Status(u16),
         Hang,
+        /// 400 for a request with any of these names, naming it; else an answer
+        /// after the given time.
+        Refusing(&'static [&'static str], Duration),
+        /// An answer cut off at the length limit.
+        Cut(&'static str),
     }
     use Reply::*;
 
@@ -634,8 +667,40 @@ mod tests {
         let completion = |text: &str| {
             serde_json::json!({ "choices": [{ "message": { "content": text } }] }).to_string()
         };
+        let refused = match reply {
+            Refusing(names, _) => {
+                let sent = &seen.lock().unwrap().last().unwrap().body.clone();
+                names
+                    .iter()
+                    .find(|name| sent.get(**name).is_some())
+                    .copied()
+            }
+            _ => None,
+        };
         let (status, body) = match reply {
             _ if lists_models => (200, r#"{"data":[{"id":"small"}]}"#.to_string()),
+            Refusing(_, delay) => match refused {
+                Some(name) => (
+                    400,
+                    serde_json::json!({ "error": {
+                        "type": "invalid_request_error",
+                        "message": format!("Unknown {name} near PRIVATE words"),
+                    } })
+                    .to_string(),
+                ),
+                None => {
+                    tokio::time::sleep(delay).await;
+                    (200, completion("accepted"))
+                }
+            },
+            Cut(text) => (
+                200,
+                serde_json::json!({ "choices": [{
+                    "message": { "content": text },
+                    "finish_reason": "length",
+                }] })
+                .to_string(),
+            ),
             Hang => {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 return;
@@ -2152,5 +2217,283 @@ mod tests {
             failure_of(&Ok(None), None),
             Some((ErrorKind::Unusable, None))
         );
+    }
+
+    // The user's own request parameters.
+
+    /// `backup`, with these texts saved for the main model and the fallback.
+    fn with_fields(
+        backup: Option<&LlmFallback>,
+        main: &[(&str, &str)],
+        fallback: &[(&str, &str)],
+    ) -> AtypeConfig {
+        let mut cfg = config(backup);
+        for (provider, text) in main {
+            cfg.llm_request_fields.save(provider, text);
+        }
+        for (provider, text) in fallback {
+            cfg.llm_fallback_request_fields.save(provider, text);
+        }
+        cfg
+    }
+
+    /// One dictation with `cfg` in a freshly started order.
+    async fn with_cfg(
+        settings: &AppSettings,
+        cfg: &AtypeConfig,
+    ) -> (Option<String>, Vec<LlmAttempt>) {
+        let recorder = rec();
+        let text = rewrite(
+            &Order::new(),
+            settings,
+            cfg,
+            TEXT,
+            BUDGET,
+            day(26),
+            &recorder,
+        )
+        .await;
+        let attempts = recorder.take().map(|c| c.attempts).unwrap_or_default();
+        (text, attempts)
+    }
+
+    /// Model and everything but `model`, `messages` and `stream` of each request.
+    fn extras(server: &Server) -> Vec<(String, serde_json::Value)> {
+        server
+            .seen()
+            .into_iter()
+            .map(|r| {
+                let mut body = r.body.as_object().unwrap().clone();
+                let model = body.remove("model").unwrap();
+                assert_eq!(body.remove("stream"), Some(false.into()));
+                assert!(body.remove("messages").unwrap().is_array());
+                (model.as_str().unwrap().to_string(), body.into())
+            })
+            .collect()
+    }
+
+    fn big(value: serde_json::Value) -> (String, serde_json::Value) {
+        ("big".to_string(), value)
+    }
+
+    #[tokio::test]
+    async fn main_and_fallback_each_send_their_own_fields() {
+        let server = Server::start(BIG_DOWN).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let backup = fallback("cliproxy", "small");
+        let cfg = with_fields(
+            Some(&backup),
+            &[("cliproxy", r#"{"temperature": 0}"#)],
+            &[("cliproxy", r#"{"top_p": 1}"#)],
+        );
+        let (text, _) = with_cfg(&settings, &cfg).await;
+        assert_eq!(text.as_deref(), Some("from small"));
+        assert_eq!(
+            extras(&server),
+            [
+                big(serde_json::json!({ "reasoning_effort": "none", "temperature": 0 })),
+                (
+                    "small".to_string(),
+                    serde_json::json!({ "reasoning_effort": "none", "top_p": 1 })
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_field_wins_over_atypes_no_thinking_field() {
+        for (written, sent) in [
+            (
+                r#"{"reasoning_effort": "low"}"#,
+                serde_json::json!({ "reasoning_effort": "low" }),
+            ),
+            // Another way of saying the same: Atype's own is left out.
+            (
+                r#"{"thinking": {"type": "disabled"}}"#,
+                serde_json::json!({ "thinking": { "type": "disabled" } }),
+            ),
+            (
+                r#"{"chat_template_kwargs": {"enable_thinking": false}}"#,
+                serde_json::json!({ "chat_template_kwargs": { "enable_thinking": false } }),
+            ),
+        ] {
+            let server = Server::start(&[("big", Text("from big"))]).await;
+            let settings = settings("cliproxy", &server.url, "big");
+            let cfg = with_fields(None, &[("cliproxy", written)], &[]);
+            with_cfg(&settings, &cfg).await;
+            assert_eq!(extras(&server), [big(sent)], "{written}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_usable_fields_the_request_is_todays() {
+        let hand_edited: AtypeConfig = serde_json::from_value(serde_json::json!({
+            "llm_request_fields": {
+                "cliproxy": { "text": "x", "used": "{\"model\": \"other\", \"stream\": true}" },
+            },
+        }))
+        .unwrap();
+        let mut configs = vec![hand_edited, config(None)];
+        for text in ["", "{}", "{", r#"{"messages": []}"#] {
+            configs.push(with_fields(None, &[("cliproxy", text)], &[]));
+        }
+        // Saved for another provider.
+        configs.push(with_fields(None, &[("gemini", r#"{"a": 1}"#)], &[]));
+        for cfg in configs {
+            let server = Server::start(&[("big", Text("from big"))]).await;
+            let settings = settings("cliproxy", &server.url, "big");
+            let (text, _) = with_cfg(&settings, &cfg).await;
+            assert_eq!(text.as_deref(), Some("from big"));
+            assert_eq!(
+                extras(&server),
+                [big(serde_json::json!({ "reasoning_effort": "none" }))]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_field_is_left_out_and_history_says_so() {
+        let server = Server::start(&[("big", Refusing(&["foo"], Duration::ZERO))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let cfg = with_fields(None, &[("cliproxy", r#"{"foo": 1}"#)], &[]);
+        for _ in 0..2 {
+            let (text, attempts) = with_cfg(&settings, &cfg).await;
+            assert_eq!(text.as_deref(), Some("accepted"));
+            let [attempt] = &attempts[..] else {
+                panic!("{attempts:?}")
+            };
+            assert_eq!(attempt.error, None);
+            assert_eq!(attempt.fields_refused, Some(400));
+            assert_eq!(
+                attempt.reason.as_deref(),
+                Some("invalid_request_error · \"foo\"")
+            );
+        }
+        let none = serde_json::json!({ "reasoning_effort": "none" });
+        assert_eq!(
+            extras(&server),
+            [
+                big(serde_json::json!({ "reasoning_effort": "none", "foo": 1 })),
+                big(serde_json::json!({ "foo": 1 })),
+                big(none.clone()),
+                // The next dictation goes straight to what works.
+                big(none),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_no_thinking_field_keeps_the_users_fields() {
+        let server =
+            Server::start(&[("big", Refusing(&["reasoning_effort"], Duration::ZERO))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let cfg = with_fields(None, &[("cliproxy", r#"{"foo": 1}"#)], &[]);
+        for _ in 0..2 {
+            let (text, attempts) = with_cfg(&settings, &cfg).await;
+            assert_eq!(text.as_deref(), Some("accepted"));
+            assert_eq!(attempts[0].fields_refused, None);
+            assert_eq!(attempts[0].reason, None);
+        }
+        let own = serde_json::json!({ "foo": 1 });
+        assert_eq!(
+            extras(&server),
+            [
+                big(serde_json::json!({ "reasoning_effort": "none", "foo": 1 })),
+                big(own.clone()),
+                big(own),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_fields_are_tried_again() {
+        let server = Server::start(&[("big", Refusing(&["foo"], Duration::ZERO))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        with_cfg(
+            &settings,
+            &with_fields(None, &[("cliproxy", r#"{"foo": 1}"#)], &[]),
+        )
+        .await;
+        server.seen.lock().unwrap().clear();
+        let cfg = with_fields(None, &[("cliproxy", r#"{"bar": 1}"#)], &[]);
+        let (_, attempts) = with_cfg(&settings, &cfg).await;
+        assert_eq!(attempts[0].fields_refused, None);
+        assert_eq!(
+            extras(&server),
+            [big(
+                serde_json::json!({ "reasoning_effort": "none", "bar": 1 })
+            )]
+        );
+    }
+
+    /// A bad key can answer 400 as well: the fields are not the problem.
+    #[tokio::test]
+    async fn when_nothing_is_accepted_the_fields_are_not_blamed() {
+        let server = Server::start(&[("big", Status(400))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let cfg = with_fields(None, &[("cliproxy", r#"{"foo": 1}"#)], &[]);
+        for dictation in 1..=2 {
+            let (text, attempts) = with_cfg(&settings, &cfg).await;
+            assert_eq!(text, None);
+            assert_eq!(attempts[0].error, Some(ErrorKind::Http));
+            assert_eq!(attempts[0].http_status, Some(400));
+            assert_eq!(attempts[0].reason.as_deref(), Some("upstream_error"));
+            assert_eq!(attempts[0].fields_refused, None);
+            assert_eq!(server.seen().len(), 4 * dictation);
+        }
+    }
+
+    /// The time budget cuts the chain off: the next dictation carries on from
+    /// there instead of repeating it.
+    #[tokio::test]
+    async fn a_refusal_outlives_a_timeout() {
+        let server = Server::start(&[("big", Refusing(&["foo"], BUDGET * 3))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let cfg = with_fields(None, &[("cliproxy", r#"{"foo": 1}"#)], &[]);
+        let (text, attempts) = with_cfg(&settings, &cfg).await;
+        assert_eq!(text, None);
+        assert_eq!(attempts[0].error, Some(ErrorKind::Timeout));
+        assert_eq!(attempts[0].http_status, None);
+        assert_eq!(attempts[0].fields_refused, Some(400));
+
+        server.set(&[("big", Refusing(&["foo"], Duration::ZERO))]);
+        server.seen.lock().unwrap().clear();
+        let (text, attempts) = with_cfg(&settings, &cfg).await;
+        assert_eq!(text.as_deref(), Some("accepted"));
+        assert_eq!(attempts[0].fields_refused, Some(400));
+        assert_eq!(
+            extras(&server),
+            [big(serde_json::json!({ "reasoning_effort": "none" }))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_answer_is_not_pasted_when_fields_were_sent() {
+        let server = Server::start(&[("big", Cut("half a")), ("small", Text("from small"))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let backup = fallback("cliproxy", "small");
+        let cfg = with_fields(Some(&backup), &[("cliproxy", r#"{"max_tokens": 1}"#)], &[]);
+        let order = Order::new();
+        let recorder = rec();
+        let text = rewrite(&order, &settings, &cfg, TEXT, BUDGET, day(26), &recorder).await;
+        assert_eq!(text.as_deref(), Some("from small"));
+        let attempts = recorder.take().unwrap().attempts;
+        assert_eq!(attempts[0].error, Some(ErrorKind::Unusable));
+        assert_eq!(attempts[0].reason.as_deref(), Some("length"));
+        // The model is not down.
+        assert!(!is_reversed(&order, &settings, &backup));
+
+        // Without fields the answer is taken as before.
+        let (text, _) = with_cfg(&settings, &config(None)).await;
+        assert_eq!(text.as_deref(), Some("half a"));
+    }
+
+    #[tokio::test]
+    async fn an_error_status_keeps_its_reason_without_fields_too() {
+        let server = Server::start(&[("big", Status(502))]).await;
+        let settings = settings("cliproxy", &server.url, "big");
+        let (_, attempts) = with_cfg(&settings, &config(None)).await;
+        assert_eq!(attempts[0].reason.as_deref(), Some("upstream_error"));
+        assert_eq!(attempts[0].fields_refused, None);
     }
 }

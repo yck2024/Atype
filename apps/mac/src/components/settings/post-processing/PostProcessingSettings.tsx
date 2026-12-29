@@ -22,6 +22,7 @@ import { usePostProcessProviderState } from "../PostProcessingSettingsApi/usePos
 import { ShortcutInput } from "../ShortcutInput";
 import { LlmFallbackRows } from "../atype/LlmFallback";
 import { PromptLibraryRow } from "../atype/PromptLibrary";
+import { RequestFields } from "../atype/RequestFields";
 import { StyleRotationRow } from "../atype/StyleRotation";
 import { useSettings } from "../../../hooks/useSettings";
 import { FunctionKeyHint } from "../atype/FunctionKeyHint";
@@ -160,6 +161,16 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
             </ResetButton>
           </div>
         </SettingContainer>
+      )}
+
+      {/* Atype: extra request parameters; on-device takes none. */}
+      {!state.isAppleProvider && (
+        <RequestFields
+          key={`main:${state.selectedProviderId}`}
+          role="main"
+          providerId={state.selectedProviderId}
+          watch={`${state.model}|${state.baseUrl}`}
+        />
       )}
     </>
   );

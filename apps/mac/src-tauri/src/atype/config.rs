@@ -103,6 +103,12 @@ pub struct AtypeConfig {
     /// Edited with `set_llm_timeout_stays_on_fallback`, not `set_atype_config`.
     #[serde(deserialize_with = "super::fallback::bool_or_off")]
     pub llm_timeout_stays_on_fallback: bool,
+    /// The user's own request parameters for the main model, by provider (see
+    /// `atype::request_fields`). Mac only. Edited with
+    /// `set_llm_request_fields`, not `set_atype_config`.
+    pub llm_request_fields: super::request_fields::FieldsByProvider,
+    /// The same for the fallback; it does not take the main model's.
+    pub llm_fallback_request_fields: super::request_fields::FieldsByProvider,
 }
 
 impl Default for AtypeConfig {
@@ -130,6 +136,8 @@ impl Default for AtypeConfig {
             llm_fallback_base_urls: Default::default(),
             llm_main_wait_secs: None,
             llm_timeout_stays_on_fallback: false,
+            llm_request_fields: Default::default(),
+            llm_fallback_request_fields: Default::default(),
         }
     }
 }

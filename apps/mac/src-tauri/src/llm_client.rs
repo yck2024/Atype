@@ -1,4 +1,5 @@
 use crate::atype::attempts::{ErrorKind, Why};
+use crate::atype::request_fields::{self, Exchange};
 use crate::settings::PostProcessProvider;
 use log::{debug, error, info};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, REFERER, USER_AGENT};
@@ -143,6 +144,9 @@ struct ChatCompletionResponse {
 #[derive(Debug, Deserialize)]
 struct ChatChoice {
     message: ChatMessageResponse,
+    /// Atype: `length` = cut off. Any value, so that no answer is refused.
+    #[serde(default)]
+    finish_reason: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,10 +193,12 @@ fn build_headers(provider: &PostProcessProvider, api_key: &str) -> Result<Header
 
 /// Per-call choices for a chat completion request.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ChatOptions {
+pub struct ChatOptions<'a> {
     /// Give up on connecting (DNS, TCP and TLS) after this long. `None` = no
     /// limit of its own.
     pub connect_timeout: Option<Duration>,
+    /// Atype: the user's own request parameters, and a note of what came back.
+    pub exchange: Option<&'a Exchange>,
 }
 
 /// Create an HTTP client with provider-specific headers
@@ -327,10 +333,12 @@ fn report_reqwest_error(context: &str, error: &reqwest::Error) -> String {
 /// The machine-readable part of an API error body (`error.type`, `.code`,
 /// `.status`), for logs. The free-text message is left out because servers may
 /// quote the request (dictated text) or the API key in it.
-fn api_error_codes(body: &str) -> String {
+pub(crate) fn error_codes(body: &str) -> Vec<String> {
     let parsed: Value = serde_json::from_str(body).unwrap_or_default();
-    let error = parsed.get("error").unwrap_or(&parsed);
-    let codes: Vec<String> = ["type", "code", "status"]
+    // Atype: Gemini answers with an array.
+    let parsed = parsed.as_array().and_then(|a| a.first()).unwrap_or(&parsed);
+    let error = parsed.get("error").unwrap_or(parsed);
+    ["type", "code", "status"]
         .iter()
         .filter_map(|field| match error.get(field)? {
             Value::Number(n) => Some(n.to_string()),
@@ -342,7 +350,11 @@ fn api_error_codes(body: &str) -> String {
             }
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+fn api_error_codes(body: &str) -> String {
+    let codes = error_codes(body);
     if codes.is_empty() {
         "no error code".to_string()
     } else {
@@ -392,7 +404,7 @@ pub async fn send_chat_completion(
     api_key: String,
     model: &str,
     prompt: String,
-    options: ChatOptions,
+    options: ChatOptions<'_>,
 ) -> Result<Option<String>, ChatError> {
     send_chat_completion_with_schema(provider, api_key, model, prompt, None, None, options).await
 }
@@ -413,7 +425,7 @@ pub async fn send_chat_completion_with_schema(
     user_content: String,
     system_prompt: Option<String>,
     json_schema: Option<Value>,
-    options: ChatOptions,
+    options: ChatOptions<'_>,
 ) -> Result<Option<String>, ChatError> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
@@ -472,12 +484,36 @@ pub async fn send_chat_completion_with_schema(
         reasoning,
     };
 
-    let mut response = client
-        .post(&url)
-        .json(&request_body)
-        .send()
-        .await
-        .map_err(|e| ChatError::request("HTTP request failed", &e))?;
+    // Atype: the user's own request parameters take another way, with its own
+    // retries. Without them the request is serialized as before.
+    let exchange = options.exchange.filter(|e| e.fields().is_some());
+    let mut sent_fields = false;
+    let mut response = match exchange {
+        Some(exchange) => {
+            let thinking = std::mem::take(&mut request_body.reasoning);
+            let sent = request_fields::send(
+                &client,
+                &url,
+                serde_json::to_value(&request_body).unwrap_or_default(),
+                serde_json::to_value(&thinking).unwrap_or_default(),
+                exchange,
+                &key,
+            )
+            .await
+            .map_err(|e| ChatError::request("HTTP request failed", &e))?;
+            if sent.thinking_refused && sent.response.status().is_success() {
+                remember_rejection(key.clone());
+            }
+            sent_fields = sent.with_fields;
+            sent.response
+        }
+        None => client
+            .post(&url)
+            .json(&request_body)
+            .send()
+            .await
+            .map_err(|e| ChatError::request("HTTP request failed", &e))?,
+    };
     let mut status = response.status();
     debug!(
         "Chat completion response received with status {} over {:?} from {}",
@@ -530,6 +566,9 @@ pub async fn send_chat_completion_with_schema(
             .text()
             .await
             .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e));
+        if let Some(exchange) = options.exchange {
+            exchange.failed(&error_text);
+        }
         return Err(ChatError {
             why: (ErrorKind::Http, Some(status.as_u16())),
             message: format!(
@@ -544,6 +583,18 @@ pub async fn send_chat_completion_with_schema(
         .json()
         .await
         .map_err(|e| ChatError::request("Failed to parse API response", &e))?;
+
+    // Atype: a small limit of the user's own must not paste half a dictation.
+    let cut_off = completion.choices.first().is_some_and(|choice| {
+        choice.finish_reason.as_ref().and_then(Value::as_str) == Some("length")
+    });
+    if let Some(exchange) = exchange.filter(|_| sent_fields && cut_off) {
+        exchange.cut_off();
+        return Err(ChatError {
+            why: (ErrorKind::Unusable, None),
+            message: "The answer was cut off at the length limit".to_string(),
+        });
+    }
 
     Ok(completion
         .choices

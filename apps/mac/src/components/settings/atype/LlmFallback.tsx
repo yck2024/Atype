@@ -12,6 +12,7 @@ import { ModelSelect } from "../PostProcessingSettingsApi/ModelSelect";
 import { ProviderSelect } from "../PostProcessingSettingsApi/ProviderSelect";
 import { MainSlowRow } from "./MainSlow";
 import { MainWaitRow } from "./MainWait";
+import { RequestFields } from "./RequestFields";
 
 const NONE = "none";
 // Its call cannot be interrupted, so it cannot keep to the time budget.
@@ -304,6 +305,15 @@ export const LlmFallbackRows: React.FC = () => {
             </ResetButton>
           </div>
         </SettingContainer>
+      )}
+
+      {fallback && (
+        <RequestFields
+          key={`fallback:${fallback.provider_id}`}
+          role="fallback"
+          providerId={fallback.provider_id}
+          watch={`${fallback.model}|${own?.baseUrl}|${definition?.base_url}`}
+        />
       )}
 
       {/* Without a model the fallback is off, and so are these two. */}

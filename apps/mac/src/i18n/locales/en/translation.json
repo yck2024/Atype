@@ -647,6 +647,44 @@
         "cancel": "Cancel",
         "selectToEdit": "Select a prompt above to view and edit its details.",
         "createFirst": "Click 'Create New Prompt' above to create your first post-processing prompt."
+      },
+      "requestFields": {
+        "advanced": "Advanced",
+        "isSet": "· extra parameters set",
+        "hasProblem": "has a problem",
+        "label": {
+          "main": "Extra request parameters (JSON), main model",
+          "fallback": "Extra request parameters (JSON), fallback model"
+        },
+        "differ": "Names differ by provider; some ignore names they do not know.",
+        "placeholder": "Empty: nothing extra is sent",
+        "examples": "Examples:",
+        "example": {
+          "no_thinking": "No thinking",
+          "low_thinking": "Low thinking",
+          "no_thinking_vllm": "No thinking (vLLM, Qwen)",
+          "answer_limit": "Limit answer length"
+        },
+        "problem": {
+          "syntax": "Line {{line}}, character {{column}}: {{what}}.",
+          "too_long": "Too long: {{max}} characters at most.",
+          "not_object": "Wrap it in braces, like {\"temperature\": 0}.",
+          "bad_name": "Name \"{{name}}\": use only letters, digits, _ . -",
+          "protected": "Atype sets \"{{name}}\" itself. Remove it."
+        },
+        "hint": {
+          "unfinished": "not finished, a closing bracket or quote is missing",
+          "trailing_comma": "there is a comma after the last item",
+          "name_quotes": "names need double quotes",
+          "colon": "a colon is missing after the name",
+          "comma": "a comma or closing bracket is missing",
+          "value": "this value is not valid (text needs quotes; true and false are lowercase)",
+          "punctuation": "curly or full-width punctuation; use plain \" : ,",
+          "other": "this is not valid JSON"
+        },
+        "lastUsed": "Not sent. The last usable version is still used:",
+        "nothingSent": "Not sent. Nothing extra is sent.",
+        "keyWarning": "This looks like a key. Put keys in the API key field, not here."
       }
     },
     "history": {
@@ -707,7 +745,8 @@
           "http": "server error {{status}}",
           "unusable": "empty or unreadable answer",
           "not_set_up": "not set up, not asked",
-          "cancelled": "cancelled"
+          "cancelled": "cancelled",
+          "refused": "request refused ({{status}})"
         },
         "mainReason": {
           "connect": "main could not connect",
@@ -716,7 +755,9 @@
           "unusable": "main gave no usable answer",
           "not_set_up": "main is not set up",
           "cancelled": "main was cancelled",
-          "askedFirst": "asked first, main had just failed"
+          "askedFirst": "asked first, main had just failed",
+          "refused": "main refused the request ({{status}})",
+          "cutOff": "main's answer was cut off"
         },
         "status": {
           "answered": "{{model}} answered in {{seconds}} s",
@@ -762,7 +803,16 @@
           "historyOff": "History is off: only these numbers are kept, no words."
         },
         "misheardFromRaw": "The dictionary works on what was heard: select the misheard words here, then press the book button again.",
-        "earlierProblem": "an earlier try had a problem"
+        "earlierProblem": "an earlier try had a problem",
+        "cutOff": "answer cut off at the length limit",
+        "withoutFields": "your extra parameters were refused",
+        "fieldsRefused": "Your extra parameters were refused ({{status}}) and left out",
+        "refusedWhy": {
+          "401": "key not accepted",
+          "403": "not allowed",
+          "404": "model or address not found",
+          "429": "too many requests"
+        }
       }
     },
     "debug": {

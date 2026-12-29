@@ -3,6 +3,7 @@
 //! no dictated text, key, address or error body. See
 //! `docs/adr/0004-llm-history.md`.
 
+use crate::atype::request_fields::Note;
 use crate::managers::history::HistoryManager;
 use crate::settings::AppSettings;
 use rusqlite::{params, Connection, Row};
@@ -98,6 +99,12 @@ pub struct LlmAttempt {
     /// `None`: it answered.
     pub error: Option<ErrorKind>,
     pub http_status: Option<u16>,
+    /// The safe part of a refusal (see `atype::request_fields`), or `length`
+    /// for an answer cut off.
+    pub reason: Option<String>,
+    /// The user's own request parameters were refused with this status, so
+    /// they were left out.
+    pub fields_refused: Option<u16>,
     /// Characters of the text given to the model.
     pub chars: u32,
     pub path: CallPath,
@@ -178,6 +185,7 @@ impl Recorder {
             recorder: self.clone(),
             attempt: Some((role, provider_id, model, millis(limit))),
             started: Instant::now(),
+            note: Note::default(),
         }
     }
 
@@ -210,9 +218,16 @@ pub struct Pending {
     recorder: Recorder,
     attempt: Option<(Role, String, String, u32)>,
     started: Instant,
+    note: Note,
 }
 
 impl Pending {
+    /// What came back besides the outcome.
+    pub fn noted(mut self, note: &Note) -> Self {
+        self.note = note.clone();
+        self
+    }
+
     pub fn finish(mut self, why: Option<Why>) {
         self.save(why);
     }
@@ -237,6 +252,8 @@ impl Pending {
             limit_ms,
             error: why.map(|(kind, _)| kind),
             http_status: why.and_then(|(_, status)| status),
+            reason: self.note.reason.take(),
+            fields_refused: self.note.fields_refused,
             chars: call.chars,
             path: call.path,
         };
@@ -291,10 +308,12 @@ pub fn insert(conn: &mut Connection, entry_id: Option<i64>, call: &Call) -> rusq
             "INSERT INTO llm_attempts (
                 entry_id, call_id, timestamp, provider_id, model, role, position,
                 duration_ms, limit_ms, outcome, error_kind, http_status, chars,
-                path, budget_ms, main_provider_id, main_model, orphaned_at
+                path, budget_ms, main_provider_id, main_model, reason, fields_refused,
+                orphaned_at
             ) VALUES (
                 (SELECT id FROM transcription_history WHERE id = ?1),
                 ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                ?18, ?19,
                 CASE WHEN EXISTS (SELECT 1 FROM transcription_history WHERE id = ?1)
                      THEN NULL ELSE ?3 END
             )",
@@ -320,6 +339,8 @@ pub fn insert(conn: &mut Connection, entry_id: Option<i64>, call: &Call) -> rusq
                 call.budget_ms,
                 call.main_provider,
                 call.main_model,
+                a.reason,
+                a.fields_refused,
             ],
         )?;
     }
@@ -340,6 +361,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<LlmAttempt> {
             .get::<_, Option<String>>("error_kind")?
             .map(|w| ErrorKind::parse(&w).unwrap_or(ErrorKind::Unusable)),
         http_status: row.get("http_status")?,
+        reason: row.get("reason")?,
+        fields_refused: row.get("fields_refused")?,
         chars: row.get("chars")?,
         path: CallPath::parse(&row.get::<_, String>("path")?).unwrap_or(CallPath::Main),
     })
@@ -356,7 +379,7 @@ pub fn for_entry(conn: &Connection, entry_id: i64) -> rusqlite::Result<Vec<LlmAt
 
 /// SQL: the entry `h` had a fallback step in or a model fail.
 pub const HAS_PROBLEM: &str = "EXISTS (SELECT 1 FROM llm_attempts a WHERE a.entry_id = h.id
-    AND (a.role = 'fallback' OR a.outcome != 'answered'))";
+    AND (a.role = 'fallback' OR a.outcome != 'answered' OR a.fields_refused IS NOT NULL))";
 
 /// Drop the numbers whose entry has been gone for [`KEEP_DAYS`] days.
 pub fn purge(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
@@ -562,6 +585,8 @@ mod tests {
             limit_ms: 4000,
             error,
             http_status: None,
+            reason: None,
+            fields_refused: None,
             chars: 20,
             path: CallPath::Command,
         }

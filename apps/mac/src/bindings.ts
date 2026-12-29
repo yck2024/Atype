@@ -1126,6 +1126,26 @@ async fetchLlmFallbackModels(providerId: string) : Promise<Result<string[], stri
     else return { status: "error", error: e  as any };
 }
 },
+async getLlmRequestFields(role: Role, providerId: string) : Promise<Result<RequestFieldsView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_llm_request_fields", { role, providerId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Keep the request parameters typed for a model, usable or not; only usable
+ * text is ever sent.
+ */
+async setLlmRequestFields(role: Role, providerId: string, text: string) : Promise<Result<RequestFieldsView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_llm_request_fields", { role, providerId, text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Ask the main model first again (floating window).
  */
@@ -1407,7 +1427,17 @@ llm_main_wait_secs: number | null;
  * Atype restarts or the day changes (see `atype::fallback`). Mac only.
  * Edited with `set_llm_timeout_stays_on_fallback`, not `set_atype_config`.
  */
-llm_timeout_stays_on_fallback: boolean }
+llm_timeout_stays_on_fallback: boolean; 
+/**
+ * The user's own request parameters for the main model, by provider (see
+ * `atype::request_fields`). Mac only. Edited with
+ * `set_llm_request_fields`, not `set_atype_config`.
+ */
+llm_request_fields: FieldsByProvider; 
+/**
+ * The same for the fallback; it does not take the main model's.
+ */
+llm_fallback_request_fields: FieldsByProvider }
 /**
  * [`AtypeConfig`] plus the folder the second brain actually writes to.
  */
@@ -1467,7 +1497,21 @@ export type EngineType =
  * Why a model gave no answer.
  */
 export type ErrorKind = "connect" | "timeout" | "http" | "unusable" | "not_set_up" | "cancelled"
+export type Example = { id: ExampleId; json: string }
+export type ExampleId = "no_thinking" | "low_thinking" | "no_thinking_vllm" | "answer_limit"
+/**
+ * [`SavedFields`] by provider id. `Debug` never shows the content.
+ */
+export type FieldsByProvider = Partial<{ [key in string]: SavedFields }>
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
+/**
+ * What most likely went wrong in text that is not JSON.
+ */
+export type Hint = "unfinished" | "trailing_comma" | "name_quotes" | "colon" | "comma" | "value" | 
+/**
+ * Curly quotes or full-width punctuation.
+ */
+"punctuation" | "other"
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
 /**
  * Atype: `None` for entries saved before it was kept.
@@ -1527,6 +1571,16 @@ limit_ms: number;
  * `None`: it answered.
  */
 error: ErrorKind | null; http_status: number | null; 
+/**
+ * The safe part of a refusal (see `atype::request_fields`), or `length`
+ * for an answer cut off.
+ */
+reason: string | null; 
+/**
+ * The user's own request parameters were refused with this status, so
+ * they were left out.
+ */
+fields_refused: number | null; 
 /**
  * Characters of the text given to the model.
  */
@@ -1619,8 +1673,48 @@ export type PaginatedHistory = { entries: HistoryEntry[]; has_more: boolean }
 export type PasteMethod = "ctrl_v" | "direct" | "none" | "shift_insert" | "ctrl_shift_v" | "external_script"
 export type PermissionAccess = "allowed" | "denied" | "unknown"
 export type PostProcessProvider = { id: string; label: string; base_url: string; allow_base_url_edit?: boolean; models_endpoint?: string | null; supports_structured_output?: boolean }
+/**
+ * Why a text is not used.
+ */
+export type Problem = { kind: "too_long"; max: number } | { kind: "syntax"; line: number; column: number; hint: Hint } | { kind: "not_object" } | 
+/**
+ * A name with anything but ASCII letters, digits, `_`, `.` and `-`.
+ */
+{ kind: "bad_name"; name: string } | 
+/**
+ * A name Atype sets itself.
+ */
+{ kind: "protected"; name: string }
 export type RecordingRetentionPeriod = "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
+/**
+ * The request parameters of one model, as the field under it shows them.
+ */
+export type RequestFieldsView = { 
+/**
+ * As typed.
+ */
+text: string; 
+/**
+ * What is sent: the last usable text.
+ */
+used: string | null; 
+/**
+ * Why `text` is not used.
+ */
+problem: Problem | null; key_warning: boolean; examples: Example[] }
 export type Role = "main" | "fallback"
+/**
+ * What is saved for one provider.
+ */
+export type SavedFields = { 
+/**
+ * As typed, usable or not.
+ */
+text: string; 
+/**
+ * The last usable text: what is sent.
+ */
+used: string | null }
 export type SecretMap = Partial<{ [key in string]: string }>
 export type SecureInputStatus = { 
 /**
