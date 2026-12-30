@@ -145,7 +145,7 @@ impl Window {
     }
 }
 
-fn separator(left: &str, right: &str) -> &'static str {
+pub(crate) fn separator(left: &str, right: &str) -> &'static str {
     let Some(end) = left
         .graphemes(true)
         .next_back()

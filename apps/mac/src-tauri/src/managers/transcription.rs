@@ -1807,15 +1807,25 @@ fn run_engine(
                 run_options.family.is_some()
             );
 
-            session
-                .run(audio, &run_options)
-                .map(|t| {
-                    // Whisper's audio-based LID (auto mode only;
-                    // `None` when a language hint was passed).
-                    model_detected_language = t.language;
-                    t.text
-                })
-                .map_err(|e| anyhow::anyhow!("transcribe-cpp transcription failed: {}", e))
+            // Atype: SenseVoice loses words on long audio in one pass.
+            let in_pieces = session.model().arch() == "sensevoice";
+            let mut run = |audio: &[f32]| {
+                session
+                    .run(audio, &run_options)
+                    .map(|t| (t.text, t.language))
+                    .map_err(|e| anyhow::anyhow!("transcribe-cpp transcription failed: {}", e))
+            };
+            let result = if in_pieces {
+                crate::atype::long_audio::transcribe(audio, run)
+            } else {
+                run(audio)
+            };
+            result.map(|(text, language)| {
+                // Whisper's audio-based LID (auto mode only;
+                // `None` when a language hint was passed).
+                model_detected_language = language;
+                text
+            })
         }
         LoadedEngine::Parakeet(parakeet_engine) => {
             let params = ParakeetParams {

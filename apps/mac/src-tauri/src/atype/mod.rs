@@ -16,6 +16,8 @@
 //! - Shift+F2 AI style rotation → [`style`]
 //! - `actions::TranscribeAction::start` → [`live_preview_enabled`] (words on
 //!   the Live card while recording, see [`live_preview`])
+//! - `managers::transcription::run_engine` → [`long_audio::transcribe`]
+//!   (SenseVoice gets a long recording in pieces)
 //! - `actions::TranscribeAction::stop` → [`end_recording`] (fixes the
 //!   session's AI style, see [`SessionStyle`])
 //! - `actions::process_transcription_output` → [`local_text`] (dictionary and
@@ -42,6 +44,7 @@ pub mod fallback;
 pub mod hotkey;
 pub mod japanese;
 pub mod live_preview;
+pub mod long_audio;
 pub mod model_gate;
 pub mod prompts;
 pub mod request_fields;
