@@ -98,7 +98,8 @@ fn transcribe_where(
         let (part, detected) = run(&piece)?;
         language = language.or(detected);
         let part = part.trim();
-        if !part.is_empty() {
+        // Noise the speech check lets through is answered with punctuation alone.
+        if part.chars().any(char::is_alphanumeric) {
             text.push_str(separator(&text, part));
             text.push_str(part);
         }
@@ -221,6 +222,15 @@ mod tests {
             "今天。明天後天。"
         );
         assert_eq!(joined(&audio, &["", "", "", ""]), "");
+    }
+
+    #[test]
+    fn a_piece_answered_with_only_punctuation_is_left_out() {
+        let audio = speech(secs(40));
+        assert_eq!(
+            joined(&audio, &["今天。", "..", "。", "明天。"]),
+            "今天。明天。"
+        );
     }
 
     #[test]
