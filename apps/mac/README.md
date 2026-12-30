@@ -179,6 +179,7 @@ bun run app:install
 | `config.rs`         | 讀寫 `atype.json`，決定第二大腦資料夾                                                                                                                                                                                                                                    |
 | `commands.rs`       | 個人化頁面用的指令：讀寫設定、使用量統計、套用中文排版、打開第二大腦資料夾                                                                                                                                                                                               |
 | `live_preview.rs`   | 不支援串流的模型的即時預覽：何時辨識、辨識哪一段聲音、文字怎麼累加                                                                                                                                                                                                       |
+| `long_audio.rs`     | SenseVoice 的長錄音：超過 15 秒就在安靜處切段，逐段辨識再接起來                                                                                                                                                                                                          |
 | `attempts.rs`       | 每次問模型的紀錄（不含文字）與歷史紀錄頁上方的統計                                                                                                                                                                                                                       |
 | `brain.rs`          | 第二大腦：收到歷史紀錄新增或更新的事件就寫入                                                                                                                                                                                                                             |
 | `defaults.rs`       | 一次性把 Atype 的偏好套到既有設定（後處理開、繁體、歷史 300 筆）                                                                                                                                                                                                         |
@@ -189,7 +190,7 @@ bun run app:install
 | `update.rs`         | App 內更新：打開後與每天檢查 GitHub release 的 `latest.json`，錄音與轉錄結束後才跳「立即更新／稍後」，下載、驗證簽章、換掉 App 後重新啟動                                                                                                                                |
 | `mod.rs`            | 中文模型清單與推薦順序、主熱鍵是否走 LLM                                                                                                                                                                                                                                 |
 
-掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算、備援與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽、`llm_client.rs` 的連線時限、錯誤種類、不思考欄位與使用者的請求參數、`shortcut/mod.rs` 的備援模型清單、`overlay.rs` 的備援提示與標記、`lib.rs` 的初始化、`--polish` 指令、更新外掛與選單的「檢查更新...」、`settings.rs` 的預設值、`managers/history.rs` 的欄位與紀錄、歷史紀錄頁。
+掛到殼上的地方：`actions.rs` 的輸出處理（LLM 時間預算、備援與中文層）與主熱鍵、`managers/model.rs` 的模型清單、`managers/transcription.rs` 的即時預覽與長錄音分段、`llm_client.rs` 的連線時限、錯誤種類、不思考欄位與使用者的請求參數、`shortcut/mod.rs` 的備援模型清單、`overlay.rs` 的備援提示與標記、`lib.rs` 的初始化、`--polish` 指令、更新外掛與選單的「檢查更新...」、`settings.rs` 的預設值、`managers/history.rs` 的欄位與紀錄、歷史紀錄頁。
 
 相對 Handy 移除的：24 個介面語言（只留英文與繁中）、Windows / Linux 打包、Handy 的更新畫面（改成 `update.rs` 的原生提示，更新來源是本專案的 GitHub release）、新版本說明彈窗、捐款按鈕、上游 CI 與開發文件。不定期跟上游同步，需要時挑單一修正搬過來。
 

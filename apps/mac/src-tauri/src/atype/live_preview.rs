@@ -4,7 +4,7 @@
 //! `managers::transcription` re-transcribes the audio captured so far with the
 //! already-loaded model about once a second and shows the text on the Live
 //! recording card. The preview is display-only: the text that gets pasted
-//! still comes from the full pass at key release.
+//! still comes from transcribing the whole recording at key release.
 //!
 //! This file holds the pure parts (when to decode, which audio to decode, how
 //! the text accumulates) so they can be tested without a model.
