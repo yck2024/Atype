@@ -1859,10 +1859,13 @@ fn run_engine(
                 language,
                 use_itn: Some(true),
             };
-            sense_voice_engine
-                .transcribe_with(audio, &params)
-                .map(|r| r.text)
-                .map_err(|e| anyhow::anyhow!("SenseVoice transcription failed: {}", e))
+            crate::atype::long_audio::transcribe(audio, |audio| {
+                sense_voice_engine
+                    .transcribe_with(audio, &params)
+                    .map(|r| (r.text, None))
+                    .map_err(|e| anyhow::anyhow!("SenseVoice transcription failed: {}", e))
+            })
+            .map(|(text, _)| text)
         }
         LoadedEngine::GigaAM(gigaam_engine) => gigaam_engine
             .transcribe(audio, &TranscribeOptions::default())
