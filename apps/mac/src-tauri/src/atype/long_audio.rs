@@ -3,9 +3,12 @@
 //! SenseVoice is made for clips of about 30 s. Given a longer recording in one
 //! pass it drops words all through the text, so the recording is cut at a quiet
 //! point at least every 15 s, each piece is transcribed on its own and the
-//! texts are joined.
+//! texts are joined. A piece with no speech in it is left out, because the
+//! model makes words up for silence.
 
 use super::live_preview::separator;
+use crate::audio_toolkit::vad::{EarshotVad, VoiceActivityDetector};
+use crate::managers::audio::EARSHOT_VAD_THRESHOLD;
 use anyhow::Result;
 use std::borrow::Cow;
 
@@ -49,14 +52,35 @@ fn split(audio: &[f32]) -> Vec<&[f32]> {
     pieces
 }
 
+/// Whether the voice detector hears anyone in `piece`. A detector that fails
+/// counts as speech, so no words are lost to it.
+fn has_speech(piece: &[f32]) -> bool {
+    let Ok(mut vad) = EarshotVad::new(EARSHOT_VAD_THRESHOLD) else {
+        return true;
+    };
+    piece
+        .chunks_exact(vad.frame_samples())
+        .any(|frame| vad.is_voice(frame).unwrap_or(true))
+}
+
 /// Transcribe `audio` piece by piece with `run`, which returns the text and the
 /// detected language of what it is given. Audio that fits in one piece goes to
 /// `run` as it is and its answer is returned untouched.
 ///
-/// The language is the first piece's. One failed piece fails the whole
+/// The language is the first transcribed piece's. One failed piece fails the whole
 /// recording, so part of a dictation is never taken for all of it.
 pub fn transcribe(
     audio: &[f32],
+    run: impl FnMut(&[f32]) -> Result<(String, Option<String>)>,
+) -> Result<(String, Option<String>)> {
+    transcribe_where(audio, has_speech, run)
+}
+
+/// [`transcribe`], with `wanted` deciding which pieces of a long recording are
+/// worth transcribing.
+fn transcribe_where(
+    audio: &[f32],
+    wanted: impl Fn(&[f32]) -> bool,
     mut run: impl FnMut(&[f32]) -> Result<(String, Option<String>)>,
 ) -> Result<(String, Option<String>)> {
     let pieces = split(audio);
@@ -66,15 +90,13 @@ pub fn transcribe(
 
     let mut text = String::new();
     let mut language = None;
-    for (index, piece) in pieces.into_iter().enumerate() {
+    for piece in pieces.into_iter().filter(|piece| wanted(piece)) {
         let mut piece = Cow::Borrowed(piece);
         if piece.len() < MIN_SAMPLES {
             piece.to_mut().resize(MIN_SAMPLES, 0.0);
         }
         let (part, detected) = run(&piece)?;
-        if index == 0 {
-            language = detected;
-        }
+        language = language.or(detected);
         let part = part.trim();
         if !part.is_empty() {
             text.push_str(separator(&text, part));
@@ -102,7 +124,8 @@ mod tests {
     /// Run [`transcribe`] with each piece answered from `parts` in turn.
     fn joined(audio: &[f32], parts: &[&str]) -> String {
         let mut parts = parts.iter();
-        transcribe(audio, |_| Ok((parts.next().unwrap().to_string(), None)))
+        let run = |_: &[f32]| Ok((parts.next().unwrap().to_string(), None));
+        transcribe_where(audio, |_| true, run)
             .unwrap()
             .0
     }
@@ -172,7 +195,7 @@ mod tests {
         // The cut goes in the quiet tail, leaving well under a second.
         let mut quiet_end = audio.clone();
         quiet_end[secs(15) - SAMPLE_RATE / 5..].fill(0.0);
-        transcribe(&quiet_end, |piece| {
+        transcribe_where(&quiet_end, |_| true, |piece| {
             seen.push(piece.to_vec());
             Ok((String::new(), None))
         })
@@ -203,7 +226,7 @@ mod tests {
     #[test]
     fn language_comes_from_the_first_piece() {
         let mut languages = ["zh", "en", "ja"].into_iter();
-        let (_, language) = transcribe(&speech(secs(31)), |_| {
+        let (_, language) = transcribe_where(&speech(secs(31)), |_| true, |_| {
             Ok((
                 "x".to_string(),
                 Some(languages.next().unwrap_or("ko").into()),
@@ -214,9 +237,28 @@ mod tests {
     }
 
     #[test]
+    fn pieces_with_no_speech_never_reach_the_model() {
+        // Digital silence, then faint hiss like a quiet room.
+        let mut seed = 1u32;
+        let hiss = (0..secs(40)).map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 16) as f32 / 32_768.0 - 1.0) * 0.003
+        });
+        for audio in [vec![0.0; secs(40)], hiss.collect()] {
+            let mut calls = 0;
+            let (text, language) = transcribe(&audio, |_| {
+                calls += 1;
+                Ok(("junk".to_string(), Some("zh".to_string())))
+            })
+            .unwrap();
+            assert_eq!((calls, text.as_str(), language), (0, "", None));
+        }
+    }
+
+    #[test]
     fn one_failed_piece_fails_the_whole_recording() {
         let mut calls = 0;
-        let out = transcribe(&speech(secs(60)), |_| {
+        let out = transcribe_where(&speech(secs(60)), |_| true, |_| {
             calls += 1;
             if calls == 2 {
                 anyhow::bail!("decode failed");
