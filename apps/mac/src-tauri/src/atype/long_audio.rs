@@ -8,7 +8,6 @@
 
 use super::live_preview::separator;
 use crate::audio_toolkit::vad::{EarshotVad, VoiceActivityDetector};
-use crate::managers::audio::EARSHOT_VAD_THRESHOLD;
 use anyhow::Result;
 use std::borrow::Cow;
 
@@ -29,6 +28,11 @@ const STEP_SAMPLES: usize = SAMPLE_RATE / 50;
 
 /// A shorter last piece is padded with silence up to this.
 const MIN_SAMPLES: usize = SAMPLE_RATE;
+
+/// How sure the voice detector has to be that a frame is someone talking. Room
+/// noise gets past the recorder's 0.5, and a piece of nothing but noise is
+/// answered with a made-up syllable.
+const SPEECH_THRESHOLD: f32 = 0.7;
 
 /// Cut `audio` into pieces no longer than [`MAX_SAMPLES`], each cut at the
 /// quietest point in the last [`SEARCH_SAMPLES`] before that limit. The pieces
@@ -55,7 +59,7 @@ fn split(audio: &[f32]) -> Vec<&[f32]> {
 /// Whether the voice detector hears anyone in `piece`. A detector that fails
 /// counts as speech, so no words are lost to it.
 fn has_speech(piece: &[f32]) -> bool {
-    let Ok(mut vad) = EarshotVad::new(EARSHOT_VAD_THRESHOLD) else {
+    let Ok(mut vad) = EarshotVad::new(SPEECH_THRESHOLD) else {
         return true;
     };
     piece
@@ -263,6 +267,29 @@ mod tests {
             .unwrap();
             assert_eq!((calls, text.as_str(), language), (0, "", None));
         }
+    }
+
+    #[test]
+    fn loud_room_noise_is_not_speech() {
+        // White noise at -30 dBFS, loud enough to fool a lenient detector.
+        let mut seed = 1u32;
+        let mut uniform = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / 16_777_216.0
+        };
+        let noise: Vec<f32> = (0..secs(60))
+            .map(|_| {
+                let radius = (-2.0 * (1.0 - uniform()).ln()).sqrt();
+                radius * (std::f32::consts::TAU * uniform()).cos() * 0.0316
+            })
+            .collect();
+        let mut calls = 0;
+        let (text, _) = transcribe(&noise, |_| {
+            calls += 1;
+            Ok(("junk".to_string(), None))
+        })
+        .unwrap();
+        assert_eq!((calls, text.as_str()), (0, ""));
     }
 
     #[test]
